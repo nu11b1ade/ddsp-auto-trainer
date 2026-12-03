@@ -105,7 +105,8 @@ _REFUSAL_RE = re.compile(
 _TRANSIENT_NET_RE = re.compile(
     r"SSLEOFError|SSLError|ConnectionResetError|ConnectionError|RemoteDisconnected"
     r"|ChunkedEncodingError|Max retries exceeded|UNEXPECTED_EOF_WHILE_READING"
-    r"|\bConnection was lost\b|WebSocketConnectionClosedException",
+    r"|\bConnection was lost\b|WebSocketConnectionClosedException"
+    r"|\b(?:502|503|504)\s+Server Error\b",
     re.I,
 )
 _SESSIONS_FILE_RE = re.compile(r".*colab_sessions.*\.json", re.I)
@@ -1217,11 +1218,11 @@ class ColabClient:
         return result
 
     def _retry_transient_network(self, action: Callable[[], None], *, deadline: float | None) -> None:
-        """Retry one idempotent transfer command across transient TLS/socket failures.
+        """Retry one idempotent transfer command across transient proxy/socket failures.
 
         ``colab upload``/``download`` move one verified chunk per call, so re-sending the
-        same request after a proxy ``SSLEOFError`` is safe. Authentication failures are
-        never retried and non-transient CLI errors propagate immediately.
+        same request after a proxy disconnect or temporary HTTP failure is safe.
+        Authentication failures are never retried and non-transient CLI errors propagate.
         """
         last_error: ColabCliError | None = None
         for attempt in range(3):

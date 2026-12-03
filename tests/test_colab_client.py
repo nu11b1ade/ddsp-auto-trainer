@@ -927,22 +927,33 @@ def test_upload_chunk_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: Pat
     assert client.sleeps == [3.0]  # type: ignore[attr-defined]
 
 
-def test_download_chunk_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        _SSL_EOF,
+        "[colab] Download failed: 503 Server Error: Service Unavailable for url: "
+        f"https://example.invalid{_PROXY_CONTENTS_URL}",
+    ],
+    ids=["tls-eof", "http-503"],
+)
+def test_download_chunk_retries_a_transient_proxy_failure(
+    fake: FakeColab, tmp_path: Path, error: str
+) -> None:
     fake.sessions["ddsp-run"] = "L4"
     payload = os.urandom((2 << 20) + 7)
     remote = fake.local("/content/ddsp_out/out.bin")
     remote.parent.mkdir(parents=True)
     remote.write_bytes(payload)
     original = fake.__call__
-    download_calls = 0
+    requested_parts: list[str] = []
 
     def runner(argv: Any, timeout: float, env: Any) -> tuple[int, str, str]:
-        nonlocal download_calls
         argv = list(argv)
         if argv[5] == "download":
-            download_calls += 1
-            if download_calls == 1:
-                return 1, "", _SSL_EOF
+            requested_parts.append(Path(argv[-2]).name)
+            if len(requested_parts) == 2:
+                Path(argv[-1]).write_bytes(b"partial")
+                return 1, "", error
         return original(argv, timeout, env)
 
     client = make_client(fake, runner=runner, chunk_size_mb=1)
@@ -950,7 +961,7 @@ def test_download_chunk_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: P
     result = client.download_file("ddsp-run", "/content/ddsp_out/out.bin", dest)
     assert dest.read_bytes() == payload
     assert result["parts"] == 3
-    assert download_calls == 4  # 3 parts, the first re-fetched once
+    assert requested_parts == ["part00000", "part00001", "part00001", "part00002"]
     assert client.sleeps == [3.0]  # type: ignore[attr-defined]
 
 
