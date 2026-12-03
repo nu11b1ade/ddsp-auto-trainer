@@ -1,0 +1,27 @@
+# Direct requirements for the Kaggle GPU remote environment (DDSP-SVC 6.3).
+# Compile with:
+#   uv pip compile --python-version 3.13 --python-platform x86_64-unknown-linux-gnu \
+#       configs/kaggle_requirements.in -o configs/kaggle_requirements.lock.txt
+#
+# Only import-time dependencies of the pinned DDSP-SVC 6.3 commit
+# (6f3baa7f264a38b22ab60389719f1f7432c99964) that the Kaggle notebook image
+# (Python 3.13, x86_64 Linux, Colab-derived) does not guarantee are listed
+# here. The image supplies torch, torchaudio, numpy, scipy, librosa, PyYAML,
+# scikit-learn, matplotlib, tqdm, soundfile and tensorboard; remote boot code
+# verifies those and fails closed on drift. torchfcpe is intentionally absent:
+# this pipeline extracts F0 with RMVPE only.
+
+# F0/HNR/voicing metrics; ships abi3 wheels.
+praat-parselmouth==0.4.7
+
+# CREPE fallback extractor; pure-Python wheel.
+torchcrepe==0.0.24
+
+# RMVPE 16 kHz front-end resampling; pure-Python wheel.
+resampy==0.4.3
+
+# Imported by ddsp/vocoder.py; build from sdist if no cp313 wheel.
+pyworld==0.3.5
+
+# pyworld imports pkg_resources at import time; setuptools>=82 removed it.
+setuptools==81.0.0

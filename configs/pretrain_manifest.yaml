@@ -1,0 +1,129 @@
+# =============================================================================
+# Pretrained assets for DDSP-SVC 6.3 — pinned sources + SHA-256 (validated by
+# ddsp_auto_trainer.pretrain.PretrainManifest; every download is verified before use).
+#
+# sha256_provenance:
+#   huggingface-lfs-oid  -> SHA-256 published by the Hugging Face Hub (LFS oid) at the pinned revision
+#   first-verified-download -> upstream (GitHub release) publishes no digest; hash recorded from the
+#                              first download on the given date (trust-on-first-use, pinned since)
+# Install paths are relative to the DDSP-SVC checkout root (what DDSP-SVC 6.3 expects).
+# =============================================================================
+schema_version: 1
+
+ddsp_svc:
+  repo_url: https://github.com/yxlllc/DDSP-SVC.git
+  branch: "6.3"
+  commit: 6f3baa7f264a38b22ab60389719f1f7432c99964
+
+base_models:
+  ddsp6.3_6x512_6x1024:
+    description: "SVCFusion DDSP-SVC 6.3 singing pretrain: 6x512 DDSP aux encoder + 6x1024 LYNXNet2 rectified flow"
+    source:
+      kind: huggingface
+      repo_id: SVCFusion/DDSP6.3-Pretrain
+      revision: 1e9a21f889d537d369b5a8d02f2ed23c6b0c7f2a
+      filename: ddsp6.3_6x512_6x1024.sf_dlc
+    sha256: 83cebc670fc759a8946f74e7b18871993807277065a91f7727c0577412d06bab
+    size: 219737219
+    sha256_provenance: huggingface-lfs-oid
+    license_note: "No license stated upstream; private use only."
+    expected:
+      meta_version: v1
+      meta_type: pretrain
+      meta_model: ddsp6.3
+      vec: contentvec768l12tta2x
+      model_entry: model_0.pt
+      n_tensors: 162
+      config_overrides:
+        model.n_aux_chans: 512
+        model.n_aux_layers: 6
+        model.n_chans: 1024
+        model.n_layers: 6
+      unit2wav:
+        sampling_rate: 44100
+        block_size: 512
+        win_length: 2048
+        n_unit: 768
+        n_spk: 1
+        use_norm: true
+        use_attention: false
+        use_pitch_aug: true
+        out_dims: 128
+        n_aux_layers: 6
+        n_aux_chans: 512
+        n_layers: 6
+        n_chans: 1024
+
+assets:
+  contentvec:
+    description: "ContentVec (HF HuBERT layout) for encoder contentvec768l12tta2x"
+    source:
+      kind: huggingface
+      repo_id: lengyue233/content-vec-best
+      revision: ab04aa7067b99ee05cc82499bc64916b980a1967
+      filename: pytorch_model.bin
+    sha256: d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e
+    size: 378342945
+    sha256_provenance: huggingface-lfs-oid
+    license_note: "ContentVec (auspicious3000/contentvec); see upstream license."
+    install:
+      - dest: pretrain/contentvec/pytorch_model.bin
+        sha256: d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e
+        size: 378342945
+        torch_checkpoint: true
+
+  nsf_hifigan:
+    description: "OpenVPI PC-NSF-HiFiGAN 44.1 kHz, hop 512, 128 mel bins (2025.02)"
+    source:
+      kind: url
+      url: https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.zip
+      filename: pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.zip
+    sha256: 9d98ba73727f2abb75172cf8249d75182237e8472fc3b6ed09c721ae8b0e83c6
+    size: 52675337
+    sha256_provenance: "first-verified-download 2026-12-01 (GitHub API exposes no digest; asset updated_at 2025-02-27T17:45:39Z)"
+    license_note: "CC BY-NC-SA 4.0 (OpenVPI DiffSinger Community Vocoder): non-commercial, attribution, share-alike. NOTICE.txt is shipped alongside the weights."
+    archive: zip
+    install:
+      - member: pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/model.ckpt
+        dest: pretrain/nsf_hifigan/model
+        sha256: d6dd28909d2a1a2dcf74b3e3aa0b82b48695b87979fdf41561940aeecd85c67f
+        size: 56663267
+        torch_checkpoint: true
+      - member: pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/config.json
+        dest: pretrain/nsf_hifigan/config.json
+        sha256: 983bb78f45f6790e573033bfab46163743e0182d564fc5eca6938743cca6a2ea
+        size: 607
+      - member: pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/NOTICE.txt
+        dest: pretrain/nsf_hifigan/NOTICE.txt
+        sha256: fcfca845812eb462e82f4c19985fce2abc772af979226b9297287c97e9a97f65
+        size: 4103
+    vocoder_mel:
+      sampling_rate: 44100
+      num_mels: 128
+      n_fft: 2048
+      win_size: 2048
+      hop_size: 512
+      fmin: 40
+      fmax: 16000
+
+  rmvpe:
+    description: "RMVPE pitch extractor (yxlllc/RMVPE release 230917); archive holds model.pt at its root"
+    source:
+      kind: url
+      url: https://github.com/yxlllc/RMVPE/releases/download/230917/rmvpe.zip
+      filename: rmvpe.zip
+    sha256: 54ae40d9c066d998b94574f6ef0deea19ed1565bd655b3f0d9b1ad612fb5309c
+    size: 340638958
+    sha256_provenance: "first-verified-download 2026-12-01 (GitHub API exposes no digest; asset updated_at 2023-10-03T05:45:44Z)"
+    license_note: "See upstream yxlllc/RMVPE."
+    archive: zip
+    install:
+      - member: model.pt
+        dest: pretrain/rmvpe/model.pt
+        sha256: 19dc1809cf4cdb0a18db93441816bc327e14e5644b72eeaae5220560c6736fe2
+        size: 368492925
+        torch_checkpoint: true
+
+kaggle_dataset:
+  title: "DDSP-SVC 6.3 pretrain assets (private)"
+  license: CC-BY-NC-SA-4.0          # most restrictive bundled component (PC-NSF-HiFiGAN)

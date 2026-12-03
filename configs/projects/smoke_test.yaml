@@ -1,0 +1,95 @@
+# =============================================================================
+# Phase 0/1 smoke test: tiny synthetic/compliant voice data, GPU environment probe,
+# .sf_dlc GPU compatibility, 15-step run + real cross-kernel resume to 30 steps,
+# fixed test-set inference and evaluation report. Not for real training.
+# 冒烟测试：小规模数据 + 15 步训练 + 跨 Kernel 断点续训至 30 步。
+# =============================================================================
+schema_version: 1
+
+project:
+  name: smoke_test
+  description: "Phase 0/1 smoke + resume validation"
+
+paths:
+  raw_audio_dir: data/smoke_test/raw
+  test_singing_dir: data/smoke_test/test_singing
+  work_dir: runs/smoke_test
+
+pretrain:
+  manifest: configs/pretrain_manifest.yaml
+  base_model: ddsp6.3_6x512_6x1024
+
+audio:
+  min_duration_sec: 2.5
+  max_duration_sec: 10.0
+
+split:
+  val_count: 2
+  seed: 1234
+
+data:
+  f0_extractor: rmvpe
+  f0_min: 65.0
+  f0_max: 1100.0
+  duration: 2.0
+
+train:
+  seed: 1234
+  amp_dtype: fp16
+  batch_size: 8
+  num_workers: 0
+  store_dtype: fp16
+  val_store_dtype: fp32
+  lr: 0.0002
+  decay_step: 2500
+  gamma: 0.9
+  interval_log: 1
+  interval_val: 15                   # resume_latest.pt refreshed every 15 steps
+  max_steps: 30                      # run 1 stops at 15, run 2 resumes to 30
+  milestones: [15, 30]
+  max_wall_minutes: 60
+  infer_step: 10
+
+# Active cloud backend: Google Colab CLI (primary). The kaggle: section below is kept intact as a
+# standby backend; switch with `backend: kaggle`.
+backend: colab
+
+colab:
+  auth: oauth2
+  gpu_priority: [L4, T4]
+  high_mem: false
+  session_prefix: ddsp63-smoke
+  remote_root: /content/ddsp
+  chunk_size_mb: 16
+  exec_idle_timeout_seconds: 600
+  pretrain_source: download
+  cu_budget:
+    min_balance_cu: 5.0
+    max_run_cu: 2.0
+    max_project_cu: 8.0
+    estimated_rate_cu_per_hr: 5.0
+    max_alloc_retries: 1
+    fail_on_active_orphans: true
+    auto_stop_on_exit: true
+
+kaggle:
+  owner: null
+  dataset_slug: ddsp63-smoke-data
+  pretrain_dataset_slug: ddsp63-pretrain-assets
+  kernel_slug_prefix: ddsp63-smoke
+  is_private: true
+  accelerator: NvidiaTeslaT4
+  enable_internet: true
+
+evaluation:
+  high_note_hz: 440.0
+  key_shift: 0
+  loudness_match_lufs: -18.0        # blind-preview loudness target
+  preview_peak_dbfs: -1.0           # preview true-peak safety ceiling
+  min_high_note_frames: 20          # below this -> explicit high-note N/A
+  dimension_weights: {timbre: 0.35, pitch: 0.30, high_note: 0.20, naturalness: 0.15}
+  metric_weights:                   # frozen; validated to sum to 1 per dimension
+    timbre: {timbre_cosine_similarity: 1.0}
+    pitch: {f0_rmse_cents: 0.30, f0_mae_cents: 0.10, pitch_acc_25c: 0.20, pitch_acc_50c: 0.20, vuv_f1: 0.10, octave_error_rate: 0.10}
+    high_note: {high_f0_rmse_cents: 0.30, high_delta_f0_err_std_cents: 0.15, high_voicing_retention: 0.20, high_hnr_db: 0.20, high_spectral_flatness: 0.15}
+    naturalness: {hnr_db: 0.15, spectral_convergence: 0.15, spectral_flux_diff: 0.10, pre_clip_ratio: 0.05, post_clip_ratio: 0.10, lufs: 0.10, true_peak_dbtp: 0.15, silence_leakage_db: 0.20}

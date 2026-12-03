@@ -1,0 +1,125 @@
+# =============================================================================
+# ddsp-auto-trainer .gitignore
+# Policy (AGENTS.md): never commit credentials, audio, model weights, Kaggle
+# artifacts or run outputs. Patterns are intentionally broad (fail-closed).
+# =============================================================================
+
+# --- Credentials & secrets ----------------------------------------------------
+.env
+.env.*
+*.env
+!.env.example
+kaggle.json
+**/kaggle.json
+access_token
+**/access_token
+access_token.*
+.kaggle/
+.netrc
+_netrc
+.huggingface/
+.cache/huggingface/
+*.token
+*token*.txt
+*token*.json
+hf_token*
+credentials*.json
+credentials*.yaml
+credentials*.yml
+secrets*.json
+secrets*.yaml
+secrets*.yml
+secret*.txt
+cookies*.txt
+*.cookie
+*.cookies
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+# Google Colab CLI session state / OAuth client config / Application Default Credentials
+*colab_sessions*.json
+.colab-cli-oauth-config.json
+**/.colab-cli-oauth-config.json
+application_default_credentials.json
+**/application_default_credentials.json
+.config/colab-cli/
+
+# --- Audio (raw corpora, slices, test songs, inference outputs) ----------------
+*.wav
+*.WAV
+*.flac
+*.FLAC
+*.mp3
+*.MP3
+*.m4a
+*.M4A
+*.ogg
+*.OGG
+*.opus
+*.aac
+*.aif
+*.aiff
+*.wma
+*.mka
+*.caf
+
+# --- Model weights, checkpoints, feature caches -------------------------------
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.sf_dlc
+*.safetensors
+*.onnx
+*.npy
+*.npz
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+checkpoints/
+pretrain/
+
+# --- Runtime outputs, Kaggle artifacts, local data, caches ---------------------
+runs/
+/data/
+/exp/
+outputs/
+kaggle_output/
+kaggle_staging/
+*.log
+logs/
+.cache/
+wandb/
+lightning_logs/
+
+# --- Python / tooling ----------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+.ipynb_checkpoints/
+
+# --- OS / editor noise -----------------------------------------------------------
+.DS_Store
+._*
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

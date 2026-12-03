@@ -1,0 +1,152 @@
+# =============================================================================
+# Voice project template — copy to configs/projects/<voice>.yaml and edit.
+# 通用音色项目模板：复制为 configs/projects/<voice>.yaml，替换数据路径与 slug 即可复用。
+#
+# Rules (validated by ddsp_auto_trainer.config, fail-closed):
+#   * Unknown keys are errors (typos never fall back to defaults silently).
+#   * NEVER put credentials here (KAGGLE_KEY / KAGGLE_API_TOKEN / HF_TOKEN / DEEPSEEK_API_KEY ...).
+#     They are read from the environment / Kaggle CLI store; credential-like values are rejected.
+#   * Kaggle resources are private-only: kaggle.is_private can only be true.
+#   * Keep kaggle.owner: null in committed files (resolved from $KAGGLE_USERNAME at runtime).
+# =============================================================================
+schema_version: 1
+
+project:
+  name: myvoice                      # [a-z0-9_-]; also the default work dir runs/<name>
+  description: "Template voice project"
+
+paths:
+  raw_audio_dir: data/raw/myvoice    # wav/flac/mp3/m4a/ogg/opus, nested dirs OK (relative to repo root, or absolute/~)
+  test_singing_dir: data/test_singing/myvoice   # fixed singing test set (dry vocals), never sliced
+  work_dir: runs/myvoice             # outputs; must live under runs/ (gitignored)
+
+ddsp_svc:                            # official yxlllc/DDSP-SVC, branch 6.3, exact commit (never HEAD)
+  repo_url: https://github.com/yxlllc/DDSP-SVC.git
+  branch: "6.3"
+  commit: 6f3baa7f264a38b22ab60389719f1f7432c99964
+
+pretrain:
+  manifest: configs/pretrain_manifest.yaml
+  base_model: ddsp6.3_6x512_6x1024   # key in pretrain_manifest.yaml base_models
+
+audio:
+  sampling_rate: 44100               # fixed (PC-NSF-HiFiGAN 44.1 kHz)
+  output_subtype: PCM_16             # 16-bit PCM WAV, mono
+  resample_quality: HQ               # soxr HQ
+  highpass_hz: 40.0                  # zero-phase Butterworth (sosfiltfilt)
+  highpass_order: 4
+  silence_threshold_db: -40.0        # RMS threshold, measured after gain-normalising the source to target_lufs
+  min_silence_ms: 300
+  keep_silence_ms: 100               # silence kept at slice edges
+  rms_window_ms: 40.0
+  rms_hop_ms: 10.0
+  min_duration_sec: 2.5              # hard floor 2.5 s (DDSP-SVC crop is 2 s)
+  max_duration_sec: 10.0             # must be >= 2 * min_duration_sec
+  max_merge_gap_sec: 1.0             # short segments merge with a neighbour across gaps <= this
+  target_lufs: -18.0                 # pyloudnorm integrated loudness target per slice
+  peak_ceiling_dbfs: -1.0            # gain is reduced if the target loudness would exceed this peak
+  extensions: [wav, flac, mp3, m4a, ogg, opus]
+
+qc:
+  max_clipping_ratio: 0.001          # reject slices with > 0.1% clipped source samples
+  clip_level: 0.999                  # |x| >= this (any channel, as decoded) counts as clipped
+  min_voiced_ratio: 0.35             # reject slices with < 35% voiced (F0) frames
+  min_peak_dbfs: -35.0               # reject slices whose raw peak is below this
+  f0_floor_hz: 65.0
+  f0_ceil_hz: 1100.0
+
+split:
+  val_count: 10                      # validation slices, chosen by source-file group (no leakage)
+  seed: 1234
+
+data:                                # DDSP-SVC data block (merged over the official reflow.yaml)
+  f0_extractor: rmvpe
+  f0_min: 65.0
+  f0_max: 1100.0                     # ~C#6, keeps high female notes
+  duration: 2.0                      # training crop seconds (<= min_duration_sec - 0.5)
+  block_size: 512
+  encoder: contentvec768l12tta2x
+  encoder_sample_rate: 16000
+  encoder_hop_size: 160
+  encoder_out_channels: 768
+
+model:                               # must match the base model architecture
+  n_aux_layers: 6
+  n_aux_chans: 512
+  n_layers: 6
+  n_chans: 1024
+  win_length: 2048
+  use_norm: true
+  use_attention: false
+  use_pitch_aug: true
+  n_spk: 1
+  t_start: 0.0
+
+train:
+  seed: 1234
+  amp_dtype: fp16                    # T4 (sm_75): fp16 only, never bf16
+  batch_size: 48
+  num_workers: 2
+  cache_all_data: true
+  cache_device: cpu
+  cache_fp16: true
+  store_dtype: fp16                  # preprocess --store_dtype
+  val_store_dtype: fp32              # separate from train.store_dtype/cache_fp16/amp_dtype
+  lr: 0.0002
+  decay_step: 2500
+  gamma: 0.9
+  weight_decay: 0.1
+  lambda_ddsp: 1.0
+  interval_log: 10
+  interval_val: 1000                 # also refreshes resume_latest.pt
+  max_steps: 20000
+  milestones: [1000, 2000, 4000, 6000, 8000, 10000, 12000, 15000, 20000]
+  max_wall_minutes: 570              # graceful stop budget per Kaggle kernel (limit 12 h)
+  infer_step: 50
+  infer_method: euler
+
+# Active cloud backend: Google Colab CLI (primary). The kaggle: section below is kept intact as a
+# standby backend; switch with `backend: kaggle`.
+backend: colab
+
+colab:
+  auth: oauth2                       # oauth2 (colab-cli InstalledAppFlow) | adc (Application Default Credentials)
+  gpu_priority: [L4, T4]             # fall back L4 -> T4 only on capacity/entitlement refusal (never on auth errors)
+  high_mem: false
+  session_prefix: myvoice-ddsp63
+  remote_root: /content/ddsp         # must be under /content/
+  chunk_size_mb: 16                  # colab upload/download are single-shot base64 JSON; bigger files are chunked
+  exec_idle_timeout_seconds: 600     # colab exec --timeout (seconds without output); remote prints heartbeats
+  pretrain_source: download          # download: VM fetches pinned assets itself; upload: push staged files
+  cu_budget:
+    min_balance_cu: 5.0              # refuse to allocate below this balance
+    max_run_cu: 10.0                # hard cap per run (wall clock is capped dynamically from the live rate)
+    max_project_cu: 50.0           # hard cap across all runs of this project
+    estimated_rate_cu_per_hr: 5.0    # pre-allocation estimate; replaced by the live `colab usage` rate
+    max_alloc_retries: 1
+    fail_on_active_orphans: true     # block while any active/orphaned session exists
+    auto_stop_on_exit: true
+
+kaggle:
+  owner: null                        # resolved from $KAGGLE_USERNAME at runtime
+  dataset_slug: myvoice-ddsp63-data
+  pretrain_dataset_slug: ddsp63-pretrain-assets
+  kernel_slug_prefix: myvoice-ddsp63
+  is_private: true                   # private-only (any other value is rejected)
+  accelerator: NvidiaTeslaT4
+  enable_internet: true
+
+evaluation:
+  high_note_hz: 440.0                # A4; falls back to the per-song 75th percentile when lower
+  key_shift: 0                       # semitones applied when converting the test songs
+  speaker_model: microsoft/wavlm-base-plus-sv
+  f0_method: parselmouth
+  loudness_match_lufs: -18.0        # blind-preview loudness target
+  preview_peak_dbfs: -1.0           # preview true-peak safety ceiling
+  min_high_note_frames: 20          # below this -> explicit high-note N/A
+  dimension_weights: {timbre: 0.35, pitch: 0.30, high_note: 0.20, naturalness: 0.15}
+  metric_weights:                   # frozen; validated to sum to 1 per dimension
+    timbre: {timbre_cosine_similarity: 1.0}
+    pitch: {f0_rmse_cents: 0.30, f0_mae_cents: 0.10, pitch_acc_25c: 0.20, pitch_acc_50c: 0.20, vuv_f1: 0.10, octave_error_rate: 0.10}
+    high_note: {high_f0_rmse_cents: 0.30, high_delta_f0_err_std_cents: 0.15, high_voicing_retention: 0.20, high_hnr_db: 0.20, high_spectral_flatness: 0.15}
+    naturalness: {hnr_db: 0.15, spectral_convergence: 0.15, spectral_flux_diff: 0.10, pre_clip_ratio: 0.05, post_clip_ratio: 0.10, lufs: 0.10, true_peak_dbtp: 0.15, silence_leakage_db: 0.20}

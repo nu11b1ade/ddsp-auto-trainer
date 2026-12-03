@@ -1,0 +1,102 @@
+[project]
+name = "ddsp-auto-trainer"
+version = "0.1.0"
+description = "Reproducible, privacy-first DDSP-SVC 6.3 training automation on Kaggle GPUs with singing-quality-first evaluation."
+requires-python = "==3.11.*"
+# Direct dependencies are pinned exactly; uv.lock pins the full transitive closure
+# (with hashes). Bump deliberately and re-run `uv lock` + the full test suite.
+dependencies = [
+    "numpy==2.4.6",
+    "scipy==1.17.1",
+    "soundfile==0.14.0",
+    "soxr==1.2.0",
+    "pyloudnorm==0.2.0",
+    "praat-parselmouth==0.4.7",
+    "pydantic==2.14.4",
+    "pyyaml==6.0.4",
+    "typer==0.29.3",
+    "torch==2.15.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+# Import-time requirements of the official DDSP-SVC 6.3 code (reflow/vocoder.py ->
+# ddsp/vocoder.py, nsf_hifigan/*). Needed locally to instantiate the official
+# Unit2Wav for strict=True pretrain compatibility checks. Installed by default.
+ddsp-svc = [
+    "torchaudio==2.11.1",
+    "transformers==5.24.1",
+    "librosa==0.11.0",
+    "pyworld==0.3.5",
+    # pyworld 0.3.5 does `import pkg_resources` at import time; setuptools>=82 removed it.
+    "setuptools==81.0.0",
+    "torchcrepe==0.0.24",
+    "resampy==0.4.3",
+    "scikit-learn==1.9.1",
+    "matplotlib==3.11.2",
+    "tqdm==4.70.1",
+]
+
+[project.scripts]
+ddsp-trainer = "ddsp_auto_trainer.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv]
+default-groups = ["dev", "ddsp-svc"]
+environments = [
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+markers = [
+    "integration: needs local assets (DDSP-SVC checkout / downloaded pretrain files); auto-skips when absent",
+]
+filterwarnings = [
+    # third-party noise from the official DDSP-SVC import chain (pyworld / nsf_hifigan)
+    "ignore:pkg_resources is deprecated as an API:UserWarning",
+    "ignore:`torch.nn.utils.weight_norm` is deprecated:FutureWarning",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+src = ["src", "tests"]
+extend-exclude = [".cache", "runs", "data"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "B",    # flake8-bugbear
+    "UP",   # pyupgrade
+    "S",    # flake8-bandit (security)
+    "SIM",  # flake8-simplify
+    "RUF",  # ruff-specific
+    "PTH",  # prefer pathlib
+    "C4",   # comprehensions
+]
+ignore = [
+    "S101",    # assert is fine in tests (and used for invariants)
+    "S603",    # subprocess without shell is the safe form we use
+    "RUF001",  # ambiguous unicode in strings (Chinese docs/messages)
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S108", "S301", "S311", "S403", "S607"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ddsp_auto_trainer"]

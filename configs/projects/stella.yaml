@@ -1,0 +1,140 @@
+# =============================================================================
+# DeepSeek TTS "stella" -> singing voice (DDSP-SVC 6.3, SVCFusion 6x512_6x1024 singing pretrain).
+#
+# Source corpus is 24 kHz mono *speech*. Singing-quality-first strategy:
+#   * soxr HQ 24k -> 44.1k, DC removal, gentle 40 Hz zero-phase low cut, -18 LUFS / -1 dBFS ceiling;
+#   * conservative fine-tuning (lr 2e-4, gamma 0.9 every 2500 steps) to preserve the singing prior;
+#   * use_pitch_aug (+/-5 semitones) and f0_max 1100 Hz so high notes are not clipped;
+#   * dense early/mid milestones; checkpoints are chosen on the fixed singing test set across
+#     timbre / pitch accuracy / high-note stability / naturalness + blind listening — never by loss.
+# =============================================================================
+schema_version: 1
+
+project:
+  name: stella
+  description: "DeepSeek TTS stella (24 kHz speech) -> DDSP-SVC 6.3 singing fine-tune"
+
+paths:
+  raw_audio_dir: data/raw/stella
+  test_singing_dir: data/test_singing/stella
+  work_dir: runs/stella
+
+ddsp_svc:
+  repo_url: https://github.com/yxlllc/DDSP-SVC.git
+  branch: "6.3"
+  commit: 6f3baa7f264a38b22ab60389719f1f7432c99964
+
+pretrain:
+  manifest: configs/pretrain_manifest.yaml
+  base_model: ddsp6.3_6x512_6x1024
+
+audio:
+  sampling_rate: 44100
+  output_subtype: PCM_16
+  resample_quality: HQ
+  highpass_hz: 40.0
+  highpass_order: 4
+  silence_threshold_db: -40.0
+  min_silence_ms: 300
+  keep_silence_ms: 100
+  min_duration_sec: 2.5
+  max_duration_sec: 10.0
+  max_merge_gap_sec: 1.0
+  target_lufs: -18.0
+  peak_ceiling_dbfs: -1.0
+
+qc:
+  max_clipping_ratio: 0.001
+  clip_level: 0.999
+  min_voiced_ratio: 0.35
+  min_peak_dbfs: -35.0
+  f0_floor_hz: 65.0
+  f0_ceil_hz: 1100.0
+
+split:
+  val_count: 10
+  seed: 1234
+
+data:
+  f0_extractor: rmvpe
+  f0_min: 65.0
+  f0_max: 1100.0
+  duration: 2.0
+
+model:
+  n_aux_layers: 6
+  n_aux_chans: 512
+  n_layers: 6
+  n_chans: 1024
+  use_norm: true
+  use_attention: false
+  use_pitch_aug: true
+  n_spk: 1
+
+train:
+  seed: 1234
+  amp_dtype: fp16
+  batch_size: 48
+  num_workers: 2
+  cache_all_data: true
+  cache_device: cpu
+  cache_fp16: true
+  store_dtype: fp16
+  val_store_dtype: fp32              # separate from train.store_dtype/cache_fp16/amp_dtype
+  lr: 0.0002
+  decay_step: 2500
+  gamma: 0.9
+  weight_decay: 0.1
+  interval_log: 10
+  interval_val: 1000
+  max_steps: 20000
+  milestones: [1000, 2000, 4000, 6000, 8000, 10000, 12000, 15000, 20000]
+  max_wall_minutes: 570
+  infer_step: 50
+  infer_method: euler
+
+# Active cloud backend: Google Colab CLI (primary). The kaggle: section below is kept intact as a
+# standby backend; switch with `backend: kaggle`.
+backend: colab
+
+colab:
+  auth: oauth2
+  gpu_priority: [L4, T4]
+  high_mem: false
+  session_prefix: stella-ddsp63
+  remote_root: /content/ddsp
+  chunk_size_mb: 16
+  exec_idle_timeout_seconds: 600
+  pretrain_source: download
+  cu_budget:
+    min_balance_cu: 5.0
+    max_run_cu: 25.0
+    max_project_cu: 120.0
+    estimated_rate_cu_per_hr: 5.0
+    max_alloc_retries: 1
+    fail_on_active_orphans: true
+    auto_stop_on_exit: true
+
+kaggle:
+  owner: null
+  dataset_slug: stella-ddsp63-data
+  pretrain_dataset_slug: ddsp63-pretrain-assets
+  kernel_slug_prefix: stella-ddsp63
+  is_private: true
+  accelerator: NvidiaTeslaT4
+  enable_internet: true
+
+evaluation:
+  high_note_hz: 440.0
+  key_shift: 0
+  speaker_model: microsoft/wavlm-base-plus-sv
+  f0_method: parselmouth
+  loudness_match_lufs: -18.0        # blind-preview loudness target
+  preview_peak_dbfs: -1.0           # preview true-peak safety ceiling
+  min_high_note_frames: 20          # below this -> explicit high-note N/A
+  dimension_weights: {timbre: 0.35, pitch: 0.30, high_note: 0.20, naturalness: 0.15}
+  metric_weights:                   # frozen; validated to sum to 1 per dimension
+    timbre: {timbre_cosine_similarity: 1.0}
+    pitch: {f0_rmse_cents: 0.30, f0_mae_cents: 0.10, pitch_acc_25c: 0.20, pitch_acc_50c: 0.20, vuv_f1: 0.10, octave_error_rate: 0.10}
+    high_note: {high_f0_rmse_cents: 0.30, high_delta_f0_err_std_cents: 0.15, high_voicing_retention: 0.20, high_hnr_db: 0.20, high_spectral_flatness: 0.15}
+    naturalness: {hnr_db: 0.15, spectral_convergence: 0.15, spectral_flux_diff: 0.10, pre_clip_ratio: 0.05, post_clip_ratio: 0.10, lufs: 0.10, true_peak_dbtp: 0.15, silence_leakage_db: 0.20}
