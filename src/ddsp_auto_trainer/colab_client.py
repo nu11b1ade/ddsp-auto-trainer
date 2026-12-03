@@ -88,6 +88,7 @@ _AUTH_ERROR_RE = re.compile(
     r"|credential|\btoken\b|\bscopes?\b|reauth|permission denied",
     re.I,
 )
+_PROXY_TOKEN_QUERY_RE = re.compile(r"[?&]colab-runtime-proxy-token=[^\s&'\"<>)]*", re.I)
 #: Only explicit accelerator capacity/entitlement refusals justify a GPU fallback. A bare
 #: ``400``, ``unavailable`` or timeout is not proof that another accelerator would be accepted.
 _REFUSAL_RE = re.compile(
@@ -103,7 +104,8 @@ _REFUSAL_RE = re.compile(
 #: each 16 MiB chunk is idempotent and SHA-256 verified, so these are safe to retry.
 _TRANSIENT_NET_RE = re.compile(
     r"SSLEOFError|SSLError|ConnectionResetError|ConnectionError|RemoteDisconnected"
-    r"|ChunkedEncodingError|Max retries exceeded|UNEXPECTED_EOF_WHILE_READING",
+    r"|ChunkedEncodingError|Max retries exceeded|UNEXPECTED_EOF_WHILE_READING"
+    r"|\bConnection was lost\b|WebSocketConnectionClosedException",
     re.I,
 )
 _SESSIONS_FILE_RE = re.compile(r".*colab_sessions.*\.json", re.I)
@@ -438,7 +440,8 @@ def _diagnostic_text(text: str) -> str:
 
 
 def is_auth_error(text: str) -> bool:
-    return bool(_AUTH_ERROR_RE.search(_diagnostic_text(text)))
+    diagnostic = _PROXY_TOKEN_QUERY_RE.sub(" ", _diagnostic_text(text))
+    return bool(_AUTH_ERROR_RE.search(diagnostic))
 
 
 def is_allocation_refusal(text: str) -> bool:

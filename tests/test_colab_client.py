@@ -37,6 +37,10 @@ _SSL_EOF = (
     "with url: /api/kernels/abc (Caused by SSLError(SSLEOFError(8, "
     "'[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol')))"
 )
+_PROXY_CONTENTS_URL = (
+    "/api/contents/content/stage/part00015?authuser=0&colab-runtime-proxy-token=***REDACTED***"
+)
+_SSL_EOF_WITH_PROXY_QUERY = _SSL_EOF.replace("/api/kernels/abc", _PROXY_CONTENTS_URL)
 
 
 class FakeColab:
@@ -843,7 +847,15 @@ def test_prepare_download_retries_after_creating_the_stage_but_losing_the_reply(
     assert not list((fake.root / "content").glob(".ddsp_xfer_*"))
 
 
-def test_remote_helper_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        _SSL_EOF,
+        "RuntimeError: Connection was lost.",
+        "WebSocketConnectionClosedException: Connection is already closed.",
+    ],
+)
+def test_remote_helper_retries_a_transient_disconnect(fake: FakeColab, tmp_path: Path, error: str) -> None:
     fake.sessions["ddsp-run"] = "L4"
     source = tmp_path / "blob.bin"
     source.write_bytes(b"x" * 1000)
@@ -856,7 +868,7 @@ def test_remote_helper_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: Pa
         if argv[5] == "exec":
             exec_calls += 1
             if exec_calls == 1:
-                return 1, "", _SSL_EOF
+                return 1, "", error
         return original(argv, timeout, env)
 
     client = make_client(fake, runner=runner)
@@ -889,7 +901,8 @@ def test_remote_helper_never_retries_authentication_failures(fake: FakeColab, tm
     assert client.sleeps == []  # type: ignore[attr-defined]
 
 
-def test_upload_chunk_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: Path) -> None:
+@pytest.mark.parametrize("error", [_SSL_EOF, _SSL_EOF_WITH_PROXY_QUERY])
+def test_upload_chunk_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: Path, error: str) -> None:
     fake.sessions["ddsp-run"] = "L4"
     payload = os.urandom((2 << 20) + 7)
     source = tmp_path / "blob.bin"
@@ -903,7 +916,7 @@ def test_upload_chunk_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: Pat
         if argv[5] == "upload":
             upload_calls += 1
             if upload_calls == 1:
-                return 1, "", _SSL_EOF
+                return 1, "", error
         return original(argv, timeout, env)
 
     client = make_client(fake, runner=runner, chunk_size_mb=1)
@@ -941,7 +954,12 @@ def test_download_chunk_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: P
     assert client.sleeps == [3.0]  # type: ignore[attr-defined]
 
 
-def test_transfer_chunks_never_retry_authentication_failures(fake: FakeColab, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "error", ["HTTP 401 Unauthorized: invalid_grant", f"HTTP 403 Forbidden: {_PROXY_CONTENTS_URL}"]
+)
+def test_transfer_chunks_never_retry_authentication_failures(
+    fake: FakeColab, tmp_path: Path, error: str
+) -> None:
     fake.sessions["ddsp-run"] = "L4"
     source = tmp_path / "blob.bin"
     source.write_bytes(b"x" * 1000)
@@ -953,7 +971,7 @@ def test_transfer_chunks_never_retry_authentication_failures(fake: FakeColab, tm
         argv = list(argv)
         if argv[5] == "upload":
             upload_calls += 1
-            return 1, "", "HTTP 401 Unauthorized: invalid_grant"
+            return 1, "", error
         return original(argv, timeout, env)
 
     client = make_client(fake, runner=runner)
