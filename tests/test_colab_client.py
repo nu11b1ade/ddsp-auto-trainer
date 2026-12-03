@@ -901,21 +901,31 @@ def test_remote_helper_never_retries_authentication_failures(fake: FakeColab, tm
     assert client.sleeps == []  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("error", [_SSL_EOF, _SSL_EOF_WITH_PROXY_QUERY])
-def test_upload_chunk_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: Path, error: str) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        _SSL_EOF,
+        _SSL_EOF_WITH_PROXY_QUERY,
+        "[colab] Upload failed: ('Connection aborted.', BrokenPipeError(32, 'Broken pipe'))",
+    ],
+    ids=["tls-eof", "tls-eof-with-proxy-query", "broken-pipe"],
+)
+def test_upload_chunk_retries_a_transient_proxy_failure(
+    fake: FakeColab, tmp_path: Path, error: str
+) -> None:
     fake.sessions["ddsp-run"] = "L4"
     payload = os.urandom((2 << 20) + 7)
     source = tmp_path / "blob.bin"
     source.write_bytes(payload)
     original = fake.__call__
-    upload_calls = 0
+    requested_parts: list[str] = []
 
     def runner(argv: Any, timeout: float, env: Any) -> tuple[int, str, str]:
-        nonlocal upload_calls
         argv = list(argv)
         if argv[5] == "upload":
-            upload_calls += 1
-            if upload_calls == 1:
+            requested_parts.append(Path(argv[-1]).name)
+            if len(requested_parts) == 2:
+                fake.local(argv[-1]).write_bytes(b"partial")
                 return 1, "", error
         return original(argv, timeout, env)
 
@@ -923,7 +933,7 @@ def test_upload_chunk_retries_a_transient_tls_eof(fake: FakeColab, tmp_path: Pat
     result = client.upload_file("ddsp-run", source, "/content/ddsp_in/blob.bin")
     assert result["parts"] == 3
     assert fake.local("/content/ddsp_in/blob.bin").read_bytes() == payload
-    assert upload_calls == 4  # 3 parts, the first re-sent once
+    assert requested_parts == ["part00000", "part00001", "part00001", "part00002"]
     assert client.sleeps == [3.0]  # type: ignore[attr-defined]
 
 

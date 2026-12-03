@@ -103,7 +103,7 @@ _REFUSAL_RE = re.compile(
 #: WebSocket reply to ``SSLEOFError`` after ~280 MB was already uploaded; each helper and
 #: each 16 MiB chunk is idempotent and SHA-256 verified, so these are safe to retry.
 _TRANSIENT_NET_RE = re.compile(
-    r"SSLEOFError|SSLError|ConnectionResetError|ConnectionError|RemoteDisconnected"
+    r"SSLEOFError|SSLError|ConnectionResetError|ConnectionError|RemoteDisconnected|BrokenPipeError"
     r"|ChunkedEncodingError|Max retries exceeded|UNEXPECTED_EOF_WHILE_READING"
     r"|\bConnection was lost\b|WebSocketConnectionClosedException"
     r"|\b(?:502|503|504)\s+Server Error\b",
