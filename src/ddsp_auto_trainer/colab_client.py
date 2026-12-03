@@ -506,14 +506,27 @@ def _release_margin_seconds(budget_seconds: float) -> float:
 # resolved with ``os.path.realpath`` and must stay strictly inside ``/content``; staging
 # directories are private ``0700`` siblings of the content root and files are opened
 # ``O_CREAT|O_EXCL|O_NOFOLLOW``.
-_REMOTE_PRELUDE = f"""import hashlib, json, os, shutil, zipfile
+_REMOTE_PRELUDE = f"""import hashlib, json, os, shutil, time, zipfile
 ARGS = json.loads(%r)
 CONTENT = os.path.realpath("/content")
-def _sha(path):
+def _progress_reporter(operation):
+    last_report = time.monotonic()
+    def report(processed):
+        nonlocal last_report
+        now = time.monotonic()
+        if now - last_report >= 15:
+            print("[ddsp-colab]", operation + ":", processed, "bytes", flush=True)
+            last_report = now
+    return report
+def _sha(path, progress=None):
     h = hashlib.sha256()
+    processed = 0
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
+            if progress is not None:
+                processed += len(block)
+                progress(processed)
     return h.hexdigest()
 def _emit(payload):
     print({RESULT_MARKER!r} + " " + json.dumps(payload, sort_keys=True), flush=True)
@@ -614,22 +627,30 @@ try:
     parts = []
     if size > ARGS["chunk"]:
         stage = _stage(ARGS["stage_name"])
+        progress = _progress_reporter("splitting download")
+        digest = hashlib.sha256()
+        processed = 0
         with open(src, "rb") as f:
             index = 0
             while True:
                 block = f.read(ARGS["chunk"])
                 if not block:
                     break
+                digest.update(block)
                 path = os.path.join(stage, "part%05d" % index)
                 with _new(path) as out:
                     out.write(block)
                 parts.append(
                     {"path": path, "size": len(block), "sha256": hashlib.sha256(block).hexdigest()}
                 )
+                processed += len(block)
+                progress(processed)
                 index += 1
+        checksum = digest.hexdigest()
     else:
-        parts.append({"path": src, "size": size, "sha256": _sha(src)})
-    _emit({"ok": True, "size": size, "sha256": _sha(src), "parts": parts, "stage": stage})
+        checksum = _sha(src)
+        parts.append({"path": src, "size": size, "sha256": checksum})
+    _emit({"ok": True, "size": size, "sha256": checksum, "parts": parts, "stage": stage})
 except BaseException as exc:
     if stage is not None:
         shutil.rmtree(stage, ignore_errors=True)
@@ -670,13 +691,8 @@ try:
     total = 0
     count = 0
     tmp = archive + ".tmp"
-    with zipfile.ZipFile(
-        tmp,
-        "w",
-        compression=zipfile.ZIP_DEFLATED,
-        compresslevel=9,
-        allowZip64=True,
-    ) as zf:
+    progress = _progress_reporter("packing output")
+    with zipfile.ZipFile(tmp, "w", allowZip64=True) as zf:
         for root, dirs, files in os.walk(target, followlinks=False):
             dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
             for name in sorted(files):
@@ -692,7 +708,7 @@ try:
                 if rel in (".", "..") or rel.startswith(".." + os.sep) or os.path.isabs(rel):
                     raise RuntimeError("output file escapes its root")
                 info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
+                info.compress_type = zipfile.ZIP_STORED if name.endswith(".pt") else zipfile.ZIP_DEFLATED
                 info.create_system = 3
                 info.external_attr = 0o100644 << 16
                 info.flag_bits |= 0x800
@@ -703,6 +719,7 @@ try:
                         if total + written > max_bytes:
                             raise RuntimeError("output tree exceeds the download size budget")
                         out.write(block)
+                        progress(total + written)
                 total += written
                 count += 1
     os.replace(tmp, archive)
@@ -711,7 +728,7 @@ try:
             "ok": True,
             "stage": stage,
             "archive": archive,
-            "sha256": _sha(archive),
+            "sha256": _sha(archive, _progress_reporter("hashing output archive")),
             "size": os.path.getsize(archive),
             "files": count,
             "uncompressed_bytes": total,
@@ -2550,14 +2567,15 @@ class ColabClient:
         *,
         deadline: float | None = None,
         idle_timeout: float = 45.0,
+        wall_timeout: float | None = None,
         max_attempts: int = 3,
     ) -> dict[str, Any]:
         """Run an idempotent remote helper script over ``colab exec``.
 
-        ``colab exec --timeout`` bounds the CLI's iopub idle wait, while the subprocess is
-        additionally bounded by ``idle_timeout + 30`` seconds: a freshly allocated VM's
-        kernel can drop the first ``execute()`` message, and the CLI would otherwise wait
-        its whole default timeout. An attempt that timed out without emitting
+        ``colab exec --timeout`` bounds the CLI's iopub idle wait. The subprocess wall
+        timeout defaults to ``idle_timeout + 30`` seconds. Bulk helpers that emit progress
+        can request a longer wall timeout within the managed session deadline.
+        An attempt that timed out without emitting
         ``RESULT_MARKER`` is retried (3 s apart, bounded by ``deadline``) because every
         helper script is idempotent. A non-zero exit whose output carries a transient
         proxy/socket failure (:data:`_TRANSIENT_NET_RE`, e.g. ``SSLEOFError``) is retried
@@ -2565,6 +2583,7 @@ class ColabClient:
         """
         source = _REMOTE_PRELUDE % json.dumps(dict(args), sort_keys=True) + body
         idle_seconds = int(max(1, round(idle_timeout)))
+        command_timeout = idle_timeout + 30.0 if wall_timeout is None else wall_timeout
         attempts = max(1, int(max_attempts))
 
         def parse(output: str) -> dict[str, Any] | None:
@@ -2592,7 +2611,7 @@ class ColabClient:
                 try:
                     result = self._run(
                         argv,
-                        timeout=float(idle_timeout) + 30.0,
+                        timeout=command_timeout,
                         check=False,
                         deadline=deadline,
                         allow_timeout=True,
@@ -2616,9 +2635,11 @@ class ColabClient:
                     break
                 result = None
         if result is None:
-            raise ColabTransferError(
-                f"colab exec timed out after {idle_seconds}s idle timeout"
-            ) from timed_out_error
+            if timed_out_error is not None:
+                raise ColabTransferError(
+                    f"colab exec subprocess timed out after {timed_out_error.timeout:g}s"
+                ) from timed_out_error
+            raise ColabTransferError("colab exec retries ended without a helper result")
         payload = parse(result.output)
         if result.returncode != 0 or payload is None or payload.get("ok") is not True:
             detail = payload.get("error") if payload is not None else result.tail(500)
@@ -2825,6 +2846,7 @@ class ColabClient:
                 {"target": target, "chunk": self._chunk_bytes, "stage_name": chunk_stage_name},
                 deadline=deadline,
                 idle_timeout=60.0,
+                wall_timeout=self._timeout,
             )
             listed = manifest.get("parts")
             if not isinstance(listed, list) or not listed:
@@ -2916,11 +2938,11 @@ class ColabClient:
         """Download and safely extract a whole remote output directory.
 
         The VM zips the tree under one ASCII-only name inside a private staging directory
-        (output files may carry non-ASCII song names), rejecting oversized trees *before*
-        writing the archive. The archive is checked against the byte cap before it is
-        downloaded, then extraction happens in a private local staging directory that is
-        moved into place atomically. Callers still verify every extracted file against the
-        run manifest; this method only guarantees the transfer.
+        (output files may carry non-ASCII song names), storing PyTorch checkpoints without
+        recompressing them and rejecting oversized members before writing them. The archive
+        is checked against the byte cap before download, then extracted into a private
+        local staging directory that is moved into place atomically. Callers still verify
+        every extracted file against the run manifest; this method only guarantees the transfer.
         """
         validate_session_name(session)
         root = validate_remote_path(remote_dir)
@@ -2953,6 +2975,7 @@ class ColabClient:
                 },
                 deadline=deadline,
                 idle_timeout=60.0,
+                wall_timeout=self._timeout,
             )
             returned_stage = self._checked_stage(payload.get("stage"))
             if returned_stage != stage:

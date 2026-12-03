@@ -2681,6 +2681,58 @@ def test_download_tree_downloads_small_archives_without_a_prepare_roundtrip(
     assert [call[0] for call in fake.calls] == ["exec", "download", "exec"]
 
 
+def test_download_tree_allows_active_bulk_helpers_past_the_short_exec_limit(
+    fake: FakeColab, tmp_path: Path
+) -> None:
+    fake.sessions["ddsp-tree"] = "L4"
+    content = fake.root / "content"
+    remote = fake.local("/content/ddsp/out")
+    remote.mkdir(parents=True)
+    checkpoint = b"checkpoint" * (1 << 18)
+    (remote / "model_20000.pt").write_bytes(checkpoint)
+    (remote / "run_manifest.json").write_text("{}", encoding="utf-8")
+    bulk_helpers: list[str] = []
+
+    def runner(argv: Any, timeout: float, env: Any) -> tuple[int, str, str]:
+        argv = list(argv)
+        helper = None
+        if argv[5] == "exec":
+            script = Path(argv[argv.index("-f") + 1])
+            source = script.read_text(encoding="utf-8")
+            if "force_zip64=True" in source:
+                helper = "pack"
+            elif 'f.read(ARGS["chunk"])' in source:
+                helper = "split"
+            if helper is not None:
+                assert argv[argv.index("--timeout") + 1] == "60"
+                if timeout <= 100.0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                assert timeout == 120.0
+                script.write_text(
+                    "import itertools\nfake_clock = itertools.count(step=16)\n"
+                    + source.replace("time.monotonic()", "next(fake_clock)"),
+                    encoding="utf-8",
+                )
+        result = fake(argv, timeout, env)
+        if helper is not None:
+            bulk_helpers.append(helper)
+            assert "[ddsp-colab] " in result[1]
+            assert cc.RESULT_MARKER in result[1]
+            if helper == "pack":
+                archive = next(content.glob(".ddsp_xfer_*/tree.zip"))
+                with zipfile.ZipFile(archive) as bundle:
+                    assert bundle.getinfo("model_20000.pt").compress_type == zipfile.ZIP_STORED
+                    assert bundle.getinfo("run_manifest.json").compress_type == zipfile.ZIP_DEFLATED
+        return result
+
+    destination = tmp_path / "downloaded"
+    client = make_client(fake, runner=runner, chunk_size_mb=1, clock=lambda: 0.0)
+    client.download_tree("ddsp-tree", "/content/ddsp/out", destination, deadline=120.0)
+    assert bulk_helpers == ["pack", "split"]
+    assert (destination / "model_20000.pt").read_bytes() == checkpoint
+    assert not list(content.glob(".ddsp_xfer_*"))
+
+
 def test_download_tree_propagates_the_cleanup_deadline_to_download_file(
     fake: FakeColab, tmp_path: Path
 ) -> None:
