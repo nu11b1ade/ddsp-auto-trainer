@@ -910,9 +910,7 @@ def test_remote_helper_never_retries_authentication_failures(fake: FakeColab, tm
     ],
     ids=["tls-eof", "tls-eof-with-proxy-query", "broken-pipe"],
 )
-def test_upload_chunk_retries_a_transient_proxy_failure(
-    fake: FakeColab, tmp_path: Path, error: str
-) -> None:
+def test_upload_chunk_retries_a_transient_proxy_failure(fake: FakeColab, tmp_path: Path, error: str) -> None:
     fake.sessions["ddsp-run"] = "L4"
     payload = os.urandom((2 << 20) + 7)
     source = tmp_path / "blob.bin"

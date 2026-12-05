@@ -1,18 +1,18 @@
 # =============================================================================
 # DeepSeek TTS "stella" -> singing voice (DDSP-SVC 6.3, SVCFusion 6x512_6x1024 singing pretrain).
 #
-# Source corpus is 24 kHz mono *speech*. Singing-quality-first strategy:
+# Source corpus is Chinese, Japanese and English 24 kHz mono speech. Singing-quality-first strategy:
 #   * soxr HQ 24k -> 44.1k, DC removal, gentle 40 Hz zero-phase low cut, -18 LUFS / -1 dBFS ceiling;
 #   * conservative fine-tuning (lr 2e-4, gamma 0.9 every 2500 steps) to preserve the singing prior;
 #   * use_pitch_aug (+/-5 semitones) and f0_max 1100 Hz so high notes are not clipped;
-#   * dense early/mid milestones; checkpoints are chosen on the fixed singing test set across
+#   * early milestones; checkpoints are chosen on the fixed trilingual singing test set across
 #     timbre / pitch accuracy / high-note stability / naturalness + blind listening — never by loss.
 # =============================================================================
 schema_version: 1
 
 project:
   name: stella
-  description: "DeepSeek TTS stella (24 kHz speech) -> DDSP-SVC 6.3 singing fine-tune"
+  description: "DeepSeek TTS stella (Chinese, Japanese and English speech) -> DDSP-SVC 6.3 singing fine-tune"
 
 paths:
   raw_audio_dir: data/raw/stella
@@ -52,7 +52,7 @@ qc:
   f0_ceil_hz: 1100.0
 
 split:
-  val_count: 10
+  val_count: {zh: 5, ja: 4, en: 5}
   seed: 1234
 
 data:
@@ -86,10 +86,10 @@ train:
   gamma: 0.9
   weight_decay: 0.1
   interval_log: 10
-  interval_val: 1000
-  max_steps: 20000
-  milestones: [1000, 2000, 4000, 6000, 8000, 10000, 12000, 15000, 20000]
-  max_wall_minutes: 570
+  interval_val: 200
+  max_steps: 1000
+  milestones: [200, 400, 600, 800, 1000]
+  max_wall_minutes: 120
   infer_step: 50
   infer_method: euler
 

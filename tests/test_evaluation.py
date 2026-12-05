@@ -218,6 +218,12 @@ def test_evaluation_end_to_end_reports(tmp_path: Path) -> None:
     assert ".scores { display: none; }" in page
     assert "body.revealed .scores { display: block; }" in page
     assert 'class="scores"' in page
+    assert page.count('class="candidates"') == len(songs)
+    assert page.count('class="take reference"') == len(songs)
+    assert page.count('class="take candidate"') == len(songs) * len(checkpoints)
+    assert page.count('aria-label="Cross out take A"') == len(songs)
+    assert page.count('aria-label="Cross out take B"') == len(songs)
+    assert ".take.crossed-out .tag { text-decoration: line-through; }" in page
     preview_metrics = report["previews"]
     assert preview_metrics
     for info in preview_metrics.values():

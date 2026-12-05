@@ -514,6 +514,38 @@ def test_split_is_grouped_deterministic_and_covers_durations() -> None:
     assert len(seeds) > 1, "the seed changes the selection"
 
 
+def test_language_split_keeps_whole_sources_and_covers_each_language() -> None:
+    quotas = {"zh": 2, "ja": 3, "en": 4}
+    slices = [
+        _slice(f"{language}/source-{source}", index, index * 6, 3 + source)
+        for language in quotas
+        for source in range(4)
+        for index in range(1 + source % 2)
+    ]
+    plan = ap.assign_splits(slices, val_count=quotas, seed=1234)
+    assert plan.strategy == "group_by_language"
+    assert plan == ap.assign_splits(
+        list(reversed(slices)), val_count=dict(reversed(list(quotas.items()))), seed=1234
+    )
+    assert set(plan.train) | set(plan.val) == {item.slice_id for item in slices}
+    train_groups = {item.group for item in slices if item.slice_id in plan.train}
+    val_groups = {item.group for item in slices if item.slice_id in plan.val}
+    assert train_groups.isdisjoint(val_groups)
+    for language, count in quotas.items():
+        prefix = f"{language}/"
+        assert sum(take.startswith(prefix) for take in plan.val) == count
+        assert any(take.startswith(prefix) for take in plan.train)
+
+
+def test_language_split_rejects_missing_or_unclassified_sources() -> None:
+    slices = [_slice(f"zh/source-{number}", 0, 0, 4) for number in range(2)]
+    quotas = {"zh": 1, "en": 1}
+    with pytest.raises(ap.DatasetSplitError, match="language en"):
+        ap.assign_splits(slices, val_count=quotas, seed=1234)
+    with pytest.raises(ap.DatasetSplitError, match="outside the configured language directories"):
+        ap.assign_splits([*slices, _slice("flat-source", 0, 0, 4)], val_count=quotas, seed=1234)
+
+
 def test_split_rejects_single_source_instead_of_leaking_across_splits() -> None:
     slices = [_slice("only", i, i * 5.0, 4.0) for i in range(8)]
     with pytest.raises(ap.DatasetSplitError, match="disjoint usable source groups"):
@@ -785,6 +817,22 @@ def test_build_dataset_fails_when_configured_test_set_is_empty(corpus: dict[str,
         )
     assert not (corpus["root"] / "no-test-songs").exists()
     assert not list(corpus["root"].glob(".no-test-songs.partial-*"))
+
+
+def test_build_dataset_requires_a_fixed_song_for_each_configured_language(tmp_path: Path) -> None:
+    raw, test, output = (tmp_path / name for name in ("raw", "test", "dataset"))
+    for root in (raw, test):
+        write_audio(root / "zh" / "source.wav", harmonic_tone(4.0, SR, 330), SR)
+    with pytest.raises(FileNotFoundError, match="no fixed singing tracks for: en"):
+        ap.build_dataset(
+            AUDIO,
+            QC,
+            SplitSection(val_count={"zh": 1, "en": 1}),
+            input_dir=raw,
+            out_dir=output,
+            test_dir=test,
+        )
+    assert not output.exists()
 
 
 def test_build_dataset_manifest_records_provenance_and_sample_offsets(corpus: dict[str, Path]) -> None:

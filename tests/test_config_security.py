@@ -587,6 +587,10 @@ def test_every_project_config_validates(path: Path, repo_root: Path) -> None:
         ("audio.max_duration_sec", 4.0, "max_duration_sec"),
         ("audio.keep_silence_ms", 200, "keep_silence_ms"),
         ("audio.extensions", ["wav", "exe"], "audio.extensions"),
+        ("split.val_count", {}, "split.val_count"),
+        ("split.val_count", {"../en": 5}, "split.val_count"),
+        ("split.val_count", {"en": 0}, "split.val_count"),
+        ("split.val_count", {"en": 501, "ja": 500}, "split.val_count"),
         ("kaggle.is_private", False, "kaggle.is_private"),
         ("kaggle.is_private", "true", "kaggle.is_private"),
         ("kaggle.is_private", 1, "kaggle.is_private"),
@@ -734,6 +738,14 @@ def test_fingerprint_changes_with_content() -> None:
     b = cfg.parse_project_config(_template())
     c = cfg.parse_project_config(_set(_template(), "train.lr", 0.0001))
     assert a.fingerprint() == b.fingerprint() != c.fingerprint()
+
+
+def test_stella_config_uses_trilingual_validation_and_early_milestones(repo_root: Path) -> None:
+    stella = cfg.load_project_config(repo_root / "configs" / "projects" / "stella.yaml")
+    assert stella.split.val_count == {"zh": 5, "ja": 4, "en": 5}
+    assert stella.train.interval_val == 200
+    assert stella.train.milestones == (200, 400, 600, 800, 1000)
+    assert stella.train.max_steps == 1000
 
 
 def test_fingerprint_matches_the_pre_colab_state_and_ignores_scheduling(

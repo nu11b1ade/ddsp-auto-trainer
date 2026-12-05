@@ -36,7 +36,7 @@ import subprocess
 import tempfile
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache
@@ -716,7 +716,34 @@ def _hash_key(seed: int, value: str) -> str:
     return hashlib.sha256(f"{seed}:{value}".encode()).hexdigest()
 
 
-def assign_splits(slices: Sequence[SliceRecord], val_count: int, seed: int) -> SplitPlan:
+def assign_splits(slices: Sequence[SliceRecord], val_count: int | Mapping[str, int], seed: int) -> SplitPlan:
+    """Split whole source groups, with optional quotas by top-level language directory."""
+    if isinstance(val_count, int):
+        return _assign_grouped_splits(slices, val_count, seed)
+    by_language: dict[str, list[SliceRecord]] = {language: [] for language in val_count}
+    for item in slices:
+        if item.accepted:
+            language = item.source.partition("/")[0]
+            if language not in by_language:
+                raise DatasetSplitError(
+                    f"source {item.source!r} is outside the configured language directories"
+                )
+            by_language[language].append(item)
+    combined = SplitPlan("group_by_language", [], [], [], [])
+    for language, count in sorted(val_count.items()):
+        try:
+            plan = _assign_grouped_splits(by_language[language], count, seed)
+        except DatasetSplitError as exc:
+            raise DatasetSplitError(f"language {language}: {exc}") from exc
+        combined.train.extend(plan.train)
+        combined.val.extend(plan.val)
+        combined.excluded.extend(plan.excluded)
+        combined.val_groups.extend(plan.val_groups)
+        combined.notes.extend(f"{language}: {note}" for note in plan.notes)
+    return combined
+
+
+def _assign_grouped_splits(slices: Sequence[SliceRecord], val_count: int, seed: int) -> SplitPlan:
     """Deterministic, strictly disjoint source-grouped train/val split.
 
     Whole source groups are moved to validation in a seeded hash order, round-robin across
@@ -967,6 +994,12 @@ def build_dataset(
             "test_singing_dir is configured but contains no usable singing tracks; "
             "provide the fixed dry-vocal test set or remove paths.test_singing_dir"
         )
+    if test_dir is not None and isinstance(split.val_count, dict):
+        missing = split.val_count.keys() - {rel.partition("/")[0] for rel, _ in tests}
+        if missing:
+            raise FileNotFoundError(
+                f"test_singing_dir has no fixed singing tracks for: {', '.join(sorted(missing))}"
+            )
     test_hashes = {rel: sha256_file(path) for rel, path in tests}
     test_hash_set = set(test_hashes.values())
 
@@ -1145,7 +1178,9 @@ def build_dataset(
             "split": {
                 "strategy": plan.strategy,
                 "seed": split.seed,
-                "val_count_requested": split.val_count,
+                "val_count_requested": (
+                    split.val_count if isinstance(split.val_count, int) else sum(split.val_count.values())
+                ),
                 "val_count": len(plan.val),
                 "val_groups": plan.val_groups,
                 "excluded_slices": plan.excluded,

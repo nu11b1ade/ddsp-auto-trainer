@@ -80,6 +80,8 @@ class _Strict(BaseModel):
 ProjectName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")]
 KaggleSlug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$")]
 GitSha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+LanguageCode = Annotated[str, StringConstraints(pattern=r"^[a-z]{2,3}$")]
+ValidationSliceCount = Annotated[int, Field(ge=1, le=1000)]
 
 
 def _check_relative_path(value: str, what: str) -> str:
@@ -216,8 +218,15 @@ class QCSection(_Strict):
 
 
 class SplitSection(_Strict):
-    val_count: int = Field(default=10, ge=1, le=1000)
+    val_count: ValidationSliceCount | dict[LanguageCode, ValidationSliceCount] = 10
     seed: int = Field(default=1234, ge=0)
+
+    @field_validator("val_count")
+    @classmethod
+    def _language_counts(cls, value: int | dict[str, int]) -> int | dict[str, int]:
+        if isinstance(value, dict) and not 1 <= sum(value.values()) <= 1000:
+            raise ValueError("split.val_count language counts must sum to between 1 and 1000")
+        return value
 
 
 class DDSPDataSection(_Strict):

@@ -58,7 +58,7 @@ cp configs/projects/template.yaml configs/projects/myvoice.yaml
 | `pretrain.base_model` | `pretrain_manifest.yaml` 中的底模 key。 |
 | `audio` | 44.1 kHz、单声道、PCM_16；`min_duration_sec >= 2.5`。 |
 | `qc` | 削波、峰值、有声帧比例过滤阈值。 |
-| `split` | 按源文件分组的确定性 train/val 划分。 |
+| `split` | 按源文件分组的确定性 train/val 划分。`val_count` 可设为总切片上限或各语言的切片上限。 |
 | `data` | DDSP-SVC 数据块；`f0_max: 1100` 保留高音；`use_pitch_aug: true`。 |
 | `model` | 必须与底模架构一致，`prepare-pretrain` 会做 strict=True 校验。 |
 | `train` | `amp_dtype: fp16`（T4 sm_75 不支持 bf16）、`store_dtype`（训练集特征存储，默认 fp16）、`val_store_dtype`（验证集特征存储，默认 fp32，独立于 `cache_fp16`/`amp_dtype`）、`max_steps`、里程碑、墙钟预算。 |
@@ -117,7 +117,10 @@ uv run ddsp-trainer prepare-data "$DDSP_CONFIG" --push --backend colab
 - 训练切片严格在 `[2.5s, 10.0s]`，避免 DDSP-SVC `AudioDataset` 在短于 crop 时无限递归；
 - 固定测试集不切片，只做格式规范化；
 - 按源文件分组确定性划分 train/val；
+- 用 `split.val_count: {zh: 5, ja: 4, en: 5}` 时，原始语料按 `zh/`、`ja/` 和 `en/` 放入 `paths.raw_audio_dir`。每种语言都须有经过 QC 的独立训练和验证源，已配置的固定干声目录也须使用相同的语言子目录，每种语言至少一段；
 - QC 报告：`runs/<project>/dataset/qc_report.json`；`--push` 在 Colab 后端下只写本地 staging（`dataset.zip` + `dataset_manifest.json` + `qc_report.json`）并登记清单。
+
+Stella 配置使用同一音色的中日英语音。英文合成文本位于 `configs/corpora/stella_en.txt`，使用第 2.1 节的脚本生成到 `data/raw/stella/en/`。训练到 1000 步，在 200、400、600、800、1000 步保存检查点，并保留 `step_0` 作底模基线。
 
 重复构建时默认拒绝覆盖已有目录；确认后使用 `--force`（脚本中 `FORCE_REBUILD=1`）。
 
@@ -236,7 +239,7 @@ uv run ddsp-trainer evaluate "$DDSP_CONFIG"
 - 高音稳定性：严格限制在参考 F0 ≥ `high_note_hz` 的帧；无足够高音帧时显式 N/A；ΔF0 误差标准差避免惩罚正常颤音；
 - 自然度：HNR、频谱收敛/通量差、削波率、LUFS、真峰值、静音泄漏。
 
-报告目录默认 `runs/<project>/evaluation/v<K>/`，包含 `metrics.json`、`metrics.csv`、`checkpoint_comparison.md`、`comparison.html`、`human_eval_rubric.csv` 和响度匹配预览 wav。详细方法见 [EVALUATION.md](EVALUATION.md)。
+报告目录默认 `runs/<project>/evaluation/<推理批次>/`，包含 `metrics.json`、`metrics.csv`、`checkpoint_comparison.md`、`comparison.html`、`human_eval_rubric.csv` 和响度匹配预览 WAV。盲听时可点 `Cross out` 划掉候选并移到当前曲目组底，点 `Restore` 恢复原盲听顺序。详细方法见 [EVALUATION.md](EVALUATION.md)。
 
 ---
 

@@ -10,7 +10,7 @@ uv run ddsp-trainer evaluate "$DDSP_CONFIG" [--infer-dir PATH] [--output PATH]
 
 ## 1. 评估对象与前置条件
 
-- **测试集**：`paths.test_singing_dir` 中的固定干声，经 `prepare-data` 只做 44.1 kHz/单声道规范化，**不切片**，保证与源干声逐帧对齐。
+- **测试集**：`paths.test_singing_dir` 中的固定干声，经 `prepare-data` 只做 44.1 kHz/单声道规范化，**不切片**，保证与源干声逐帧对齐。Stella 使用中、日、英三语曲目。
 - **检查点**：`step_<global_step>/` 推理输出，通常包含 `step_0`（底模基线）与各训练里程碑。缺失 `step_0` **不会中止评估**：会输出显式警告并对现有 `step_<n>` 检查点正常排名（没有底模基线行，也不会按 0 分补位）。
 - **推理参数**：`infer`（Colab 主力 / Kaggle 备用）收集所有训练轮次中已校验的里程碑（含 `step_0`），对每个检查点使用同一 seed 与每曲固定种子，分段与交叉淡化参数一致；合成与评估使用同一个 `evaluation.key_shift`。
 - **产物来源**：只有经 `run_manifest.json` 全量 SHA-256 校验的输出才进入 `state.json`；Colab 产物来自 `artifacts/<role>/colab_v<N>/`，Kaggle 备用产物来自 `artifacts/<role>/v<N>/`，两类都可在同一续训链上跨轮次比较。
@@ -110,7 +110,7 @@ uv run ddsp-trainer evaluate "$DDSP_CONFIG" [--infer-dir PATH] [--output PATH]
 ## 5. 人工盲听流程
 
 1. 打开 `comparison.html`，先不要点击 `Reveal checkpoints`；
-2. 每首曲目按 A/B/C… 顺序完整听一遍，可随时切换；
+2. 每首曲目按 A/B/C… 顺序完整听一遍。点 `Cross out` 可划掉不满意的候选并将它移到该曲组底，点 `Restore` 恢复原盲听顺序；
 3. 按 `human_eval_rubric.csv` 的维度打分（1=明显不可用，3=可用，5=接近目标歌手）：
    - **音色相似度**：是否像目标音色，而非训练集原唱；
    - **音准**：旋律、半音、滑音是否准确；

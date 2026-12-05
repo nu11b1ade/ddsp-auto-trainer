@@ -1170,19 +1170,26 @@ def write_comparison_html(
                 f'<audio controls preload="none" src="{reference_src}"></audio>'
                 f"{_preview_caption(f'reference/{song}')}</div>"
             )
+        takes = []
         for index, name in enumerate(order):
             preview = preview_paths.get((name, song))
             if preview is None:
                 continue
             src = html.escape(_preview_src(preview.relative_to(path.parent)))
-            rows.append(
-                '<div class="take">'
-                f'<span class="tag blind">{_blind_label(index)}</span>'
+            label = _blind_label(index)
+            takes.append(
+                '<div class="take candidate">'
+                f'<span class="tag blind">{label}</span>'
                 f'<span class="tag checkpoint-name">{html.escape(name)}</span>'
                 f'<audio controls preload="none" src="{src}"></audio>'
-                f"{_preview_caption(f'{name}/{song}')}</div>"
+                f"{_preview_caption(f'{name}/{song}')}"
+                f'<button type="button" class="cross-out" aria-label="Cross out take {label}"'
+                ' aria-pressed="false">Cross out</button></div>'
             )
-        sections.append(f"<section><h2>{html.escape(song)}</h2>{''.join(rows)}</section>")
+        sections.append(
+            f"<section><h2>{html.escape(song)}</h2>{''.join(rows)}"
+            f'<div class="candidates">{"".join(takes)}</div></section>'
+        )
     document = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1198,6 +1205,9 @@ section {{ border-top: 1px solid #8884; margin-top: 2rem; padding-top: 1rem; }}
 .take {{ display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .5rem 0; }}
 .tag {{ min-width: 5rem; font-weight: 600; }}
 .take.reference .tag {{ color: #0a7; }}
+.take.crossed-out .tag {{ text-decoration: line-through; }}
+.take.crossed-out audio {{ opacity: .55; }}
+.cross-out {{ margin-inline-start: auto; }}
 .checkpoint-name {{ visibility: hidden; }}
 body.revealed .checkpoint-name {{ visibility: visible; }}
 .scores {{ display: none; }}
@@ -1214,17 +1224,44 @@ th:first-child, td:first-child {{ text-align: left; }}
 <h1>Checkpoint comparison — {html.escape(project)}</h1>
 <p class="note">Previews are loudness-matched to <strong>-18 LUFS</strong> (peak limited). Listen blind:
 the checkpoint names and scores stay hidden until you press <em>Reveal checkpoints</em>. Final selection must
-combine this blind listening with the objective report; training loss alone is never used.</p>
+combine this blind listening with the objective report. Use <em>Cross out</em> to move a take to the
+bottom of its song, or <em>Restore</em> to put it back.</p>
 <button type="button" id="reveal">Reveal checkpoints</button>
+{"".join(sections)}
+<div class="scores">{_score_table_html(checkpoints)}</div>
 <script>
 document.getElementById('reveal').addEventListener('click', function () {{
   document.body.classList.toggle('revealed');
   this.textContent = document.body.classList.contains('revealed')
     ? 'Hide checkpoints' : 'Reveal checkpoints';
 }});
+document.querySelectorAll('.candidates').forEach(function (group) {{
+  const takes = Array.from(group.children);
+  group.addEventListener('click', function (event) {{
+    const button = event.target.closest('.cross-out');
+    if (!button) return;
+
+    const take = button.closest('.candidate');
+    const label = take.querySelector('.blind').textContent;
+    const crossedOut = take.classList.toggle('crossed-out');
+    button.textContent = crossedOut ? 'Restore' : 'Cross out';
+    button.setAttribute('aria-label', `${{button.textContent}} take ${{label}}`);
+    button.setAttribute('aria-pressed', String(crossedOut));
+
+    if (crossedOut) {{
+      take.querySelector('audio').pause();
+      group.append(take);
+    }} else {{
+      const next = takes.slice(takes.indexOf(take) + 1).find(
+        candidate => !candidate.classList.contains('crossed-out')
+      );
+      const firstCrossedOut = group.querySelector('.crossed-out');
+      group.insertBefore(take, next || firstCrossedOut);
+    }}
+    button.focus({{preventScroll: true}});
+  }});
+}});
 </script>
-{"".join(sections)}
-<div class="scores">{_score_table_html(checkpoints)}</div>
 </body>
 </html>
 """
