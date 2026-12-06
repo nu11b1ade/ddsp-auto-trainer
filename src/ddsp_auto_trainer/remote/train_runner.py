@@ -848,7 +848,6 @@ def train_loop(
         next_epoch: int,
         next_batch: int,
         publish_resume: bool = True,
-        defer_hook: bool = False,
     ) -> None:
         if step in saved_milestones:
             return
@@ -859,37 +858,13 @@ def train_loop(
         target = output / f"{MILESTONE_PREFIX}{step}.pt"
         save_weights_only_payload(target, milestone_payload(model, cfg, step))
         saved_milestones.add(step)
-        if defer_hook:
-            # The checkpoint is on disk; inline synthesis would consume the minimum
-            # optimizer window reserved by the absolute wall deadline.
-            milestone_hook_results[step] = "deferred_tight_budget"
-        else:
-            milestone_hook_results[step] = _run_hook_isolated(on_milestone, step, target, model)
+        milestone_hook_results[step] = _run_hook_isolated(on_milestone, step, target, model)
         log.info("milestone checkpoint saved: %s (inference %s)", target.name, milestone_hook_results[step])
         _enforce_output_budget()
 
     model.train()
-    if resume is None:
-        # step_0 is the base-model baseline: it must always exist for later checkpoint comparison.
-        # Its inference hook is deferred when the remaining absolute budget cannot also spare
-        # the minimum optimizer window plus a synthesis allowance.
-        defer_step_zero_hook = (
-            wall_deadline is not None
-            and (wall_deadline - time.monotonic()) < float(min_optimizer_seconds) + 60.0
-        )
-        _save_milestone(
-            0,
-            next_epoch=0,
-            next_batch=0,
-            defer_hook=defer_step_zero_hook,
-        )
-        if wall_deadline is not None and global_step < cfg.max_steps:
-            # Step-0 checkpointing may have consumed the admitted window; never exit with
-            # zero optimizer updates after a run that passed the pre-loop floor.
-            ensure_optimizer_window(
-                wall_deadline,
-                min_optimizer_seconds=min_optimizer_seconds,
-            )
+    if global_step < cfg.max_steps:
+        ensure_optimizer_window(wall_deadline, min_optimizer_seconds=min_optimizer_seconds)
 
     stop_reason = "max_steps"
     stopped = False
@@ -1411,10 +1386,6 @@ def main(spec: Mapping[str, Any]) -> dict[str, Any]:
     # Restore optimizer/scheduler/RNG only after every model/extractor/dataset has been created:
     # initializing those objects may consume RNG and would otherwise desynchronise a resume.
     optimizer, scheduler, scaler = prepare_training(network, cfg, device=device, resume=resume)
-    # Extractor/optimizer setup is the last unbounded phase before the loop: if it consumed
-    # the entire absolute budget, fail instead of writing step-0/checkpoint-only output.
-    min_optimizer_seconds = MIN_OPTIMIZER_SECONDS
-    ensure_optimizer_window(wall_deadline, min_optimizer_seconds=min_optimizer_seconds)
 
     summary = train_loop(
         network,
@@ -1428,7 +1399,6 @@ def main(spec: Mapping[str, Any]) -> dict[str, Any]:
         resume=resume,
         on_milestone=inference_hook,
         wall_deadline=wall_deadline,
-        min_optimizer_seconds=min_optimizer_seconds,
     )
     summary.update(lineage)
     common.save_json(output_dir / "training_summary.json", summary)

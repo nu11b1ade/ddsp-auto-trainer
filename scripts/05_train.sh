@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fresh training from the base model (writes step_0, milestones and resume_latest.pt).
+# Fresh training from the base model (writes trained milestones and resume_latest.pt).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/_common.sh"

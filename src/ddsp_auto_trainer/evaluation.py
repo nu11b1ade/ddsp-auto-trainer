@@ -2,8 +2,7 @@
 
 The evaluation deliberately answers "which checkpoint sounds better?", not "which
 checkpoint has lower training loss?". Four dimensions are measured on every
-fixed test song for every checkpoint (including the ``step_0`` base-model
-baseline):
+fixed test song for every trained checkpoint:
 
 * **timbre** — WavLM speaker-embedding cosine similarity against a held-out
   target-voice reference set (speech-trained model: auxiliary evidence only);
@@ -708,7 +707,7 @@ class CheckpointAudio:
 
 
 def discover_checkpoint_audio(infer_output_dir: str | Path) -> list[CheckpointAudio]:
-    """Find ``step_<global_step>/`` directories produced by the remote infer runner."""
+    """Find trained ``step_<global_step>/`` directories from the infer runner."""
     root = Path(infer_output_dir)
     if not root.is_dir():
         raise EvaluationError(f"inference output directory does not exist: {root}")
@@ -718,9 +717,10 @@ def discover_checkpoint_audio(infer_output_dir: str | Path) -> list[CheckpointAu
         if match is None or not child.is_dir():
             continue
         step = int(match.group(1))
-        found.append(CheckpointAudio(name=child.name, step=step, directory=child))
+        if step > 0:
+            found.append(CheckpointAudio(name=child.name, step=step, directory=child))
     if not found:
-        raise EvaluationError(f"no step_<n> checkpoint directories under {root}")
+        raise EvaluationError(f"no trained step_<n> checkpoint directories under {root}")
     steps = [item.step for item in found]
     if len(steps) != len(set(steps)):
         raise EvaluationError("duplicate checkpoint steps in inference output")
@@ -994,25 +994,13 @@ def write_comparison_markdown(
         "> Ranking uses a composite of timbre, pitch, high-note stability and naturalness. "
         "Training loss is **not** used as a ranking signal.",
         "",
-        "| Rank | Checkpoint | Step | Timbre | Pitch | High-note | Naturalness | Overall | Δ vs step_0 |",
-        "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Rank | Checkpoint | Step | Timbre | Pitch | High-note | Naturalness | Overall |",
+        "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    baseline = next((payload for payload in checkpoints.values() if payload["step"] == 0), None)
     for name in names:
         payload = checkpoints[name]
         scores = payload["scores"]
-        overall = scores["overall"]["score"]
-        delta = (
-            f"{overall - baseline['scores']['overall']['score']:+.3f}"
-            if baseline is not None
-            and baseline is not payload
-            and _finite(overall)
-            and _finite(baseline["scores"]["overall"]["score"])
-            else "—"
-        )
-        row_template = (
-            "| {rank} | {name} | {step} | {timbre} | {pitch} | {high} | {natural} | {overall} | {delta} |"
-        )
+        row_template = "| {rank} | {name} | {step} | {timbre} | {pitch} | {high} | {natural} | {overall} |"
         lines.append(
             row_template.format(
                 rank=payload.get("rank", "—"),
@@ -1022,12 +1010,9 @@ def write_comparison_markdown(
                 pitch=_fmt(scores["pitch"]["score"]),
                 high=_fmt(scores["high_note"]["score"]),
                 natural=_fmt(scores["naturalness"]["score"]),
-                overall=_fmt(overall),
-                delta=delta,
+                overall=_fmt(scores["overall"]["score"]),
             )
         )
-    if baseline is None:
-        lines += ["", "**WARNING:** no `step_0` (base-model) checkpoint was evaluated."]
     lines += ["", "## Aggregate metrics", ""]
     metric_names = [
         "f0_rmse_cents",
@@ -1144,9 +1129,11 @@ def write_comparison_html(
     songs: Sequence[str],
     preview_paths: Mapping[tuple[str, str], Path],
     reference_previews: Mapping[str, Path],
+    target_previews: Mapping[str, Path] | None = None,
     preview_metrics: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> None:
     names = sorted(checkpoints, key=lambda name: checkpoints[name]["step"])
+    target_previews = target_previews or {}
     preview_metrics = preview_metrics or {}
 
     def _preview_caption(key: str) -> str:
@@ -1162,13 +1149,17 @@ def write_comparison_html(
     for song in songs:
         order = _blind_order(song, names)
         rows = []
-        reference = reference_previews.get(song)
-        if reference is not None:
-            reference_src = html.escape(_preview_src(reference.relative_to(path.parent)))
+        for kind, label, preview in (
+            ("reference", "Source vocal", reference_previews.get(song)),
+            ("target", "Target voice (speech)", target_previews.get(song)),
+        ):
+            if preview is None:
+                continue
+            src = html.escape(_preview_src(preview.relative_to(path.parent)))
             rows.append(
-                '<div class="take reference"><span class="tag">Source (reference)</span>'
-                f'<audio controls preload="none" src="{reference_src}"></audio>'
-                f"{_preview_caption(f'reference/{song}')}</div>"
+                f'<div class="take {kind}"><span class="tag">{label}</span>'
+                f'<audio controls preload="none" aria-label="{label}" src="{src}"></audio>'
+                f"{_preview_caption(f'{kind}/{song}')}</div>"
             )
         takes = []
         for index, name in enumerate(order):
@@ -1204,7 +1195,7 @@ h1 {{ font-size: 1.5rem; }}
 section {{ border-top: 1px solid #8884; margin-top: 2rem; padding-top: 1rem; }}
 .take {{ display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .5rem 0; }}
 .tag {{ min-width: 5rem; font-weight: 600; }}
-.take.reference .tag {{ color: #0a7; }}
+.take.reference .tag, .take.target .tag {{ color: #0a7; }}
 .take.crossed-out .tag {{ text-decoration: line-through; }}
 .take.crossed-out audio {{ opacity: .55; }}
 .cross-out {{ margin-inline-start: auto; }}
@@ -1285,10 +1276,12 @@ def evaluate_checkpoints(
     f0_min: float,
     f0_max: float,
     embedder: SpeakerEmbedder | None = None,
+    target_references_by_song: Mapping[str, str | Path] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate every checkpoint on every fixed test song and write all reports."""
+    """Evaluate trained checkpoints on every fixed test song and write all reports."""
+    checkpoints = [item for item in checkpoints if item.step > 0]
     if not checkpoints:
-        raise EvaluationError("at least one checkpoint is required")
+        raise EvaluationError("at least one trained checkpoint is required")
     if not reference_songs:
         raise EvaluationError("at least one fixed test song is required")
     if evaluation.get("f0_method") != "parselmouth":
@@ -1362,6 +1355,10 @@ def evaluate_checkpoints(
     preview_paths: dict[tuple[str, str], Path] = {}
     preview_metrics: dict[str, dict[str, Any]] = {}
     reference_previews: dict[str, Path] = {}
+    target_previews: dict[str, Path] = {}
+    target_preview_cache: dict[Path, tuple[Path, dict[str, Any]]] = {}
+    target_references_by_song = target_references_by_song or {}
+    default_target = target_reference_paths[0] if target_reference_paths else None
     preview_root = output / "preview"
     for song in songs:
         destination = preview_root / "reference" / f"{_safe_name(song)}.wav"
@@ -1374,6 +1371,21 @@ def evaluate_checkpoints(
         )
         reference_previews[song] = destination
         preview_metrics[f"reference/{song}"] = info
+
+        target_source = target_references_by_song.get(song, default_target)
+        if target_source is not None:
+            target_path = Path(target_source)
+            if target_path not in target_preview_cache:
+                destination = preview_root / "target" / f"{len(target_preview_cache) + 1}.wav"
+                info = _write_preview(
+                    target_path,
+                    destination,
+                    sample_rate=sample_rate,
+                    target_lufs=preview_lufs,
+                    peak_dbfs=preview_peak,
+                )
+                target_preview_cache[target_path] = destination, info
+            target_previews[song], preview_metrics[f"target/{song}"] = target_preview_cache[target_path]
 
     for item in sorted(checkpoints, key=lambda entry: entry.step):
         predictions = _reference_song_files(reference_songs, item.directory)
@@ -1449,11 +1461,6 @@ def evaluate_checkpoints(
     for payload in checkpoint_payloads.values():
         payload.setdefault("rank", None)
 
-    if not any(payload["step"] == 0 for payload in checkpoint_payloads.values()):
-        notes.append(
-            "step_0 (base-model baseline) is missing from the evaluated checkpoints; over-fitting "
-            "relative to the base model cannot be assessed."
-        )
     if all(
         payload["aggregate"].get("high_note_available_songs", 0) == 0
         for payload in checkpoint_payloads.values()
@@ -1505,6 +1512,7 @@ def evaluate_checkpoints(
         songs=sorted(songs),
         preview_paths=preview_paths,
         reference_previews=reference_previews,
+        target_previews=target_previews,
         preview_metrics=preview_metrics,
     )
     write_human_rubric(

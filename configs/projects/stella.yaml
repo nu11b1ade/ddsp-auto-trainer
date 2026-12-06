@@ -87,8 +87,8 @@ train:
   weight_decay: 0.1
   interval_log: 10
   interval_val: 200
-  max_steps: 1000
-  milestones: [200, 400, 600, 800, 1000]
+  max_steps: 1200
+  milestones: [200, 400, 600, 800, 1000, 1200]
   max_wall_minutes: 120
   infer_step: 50
   infer_method: euler

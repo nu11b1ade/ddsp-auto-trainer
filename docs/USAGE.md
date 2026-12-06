@@ -120,7 +120,7 @@ uv run ddsp-trainer prepare-data "$DDSP_CONFIG" --push --backend colab
 - 用 `split.val_count: {zh: 5, ja: 4, en: 5}` 时，原始语料按 `zh/`、`ja/` 和 `en/` 放入 `paths.raw_audio_dir`。每种语言都须有经过 QC 的独立训练和验证源，已配置的固定干声目录也须使用相同的语言子目录，每种语言至少一段；
 - QC 报告：`runs/<project>/dataset/qc_report.json`；`--push` 在 Colab 后端下只写本地 staging（`dataset.zip` + `dataset_manifest.json` + `qc_report.json`）并登记清单。
 
-Stella 配置使用同一音色的中日英语音。英文合成文本位于 `configs/corpora/stella_en.txt`，使用第 2.1 节的脚本生成到 `data/raw/stella/en/`。训练到 1000 步，在 200、400、600、800、1000 步保存检查点，并保留 `step_0` 作底模基线。
+Stella 配置使用同一音色的中日英语音。英文合成文本位于 `configs/corpora/stella_en.txt`，使用第 2.1 节的脚本生成到 `data/raw/stella/en/`。训练到 1200 步，在 200、400、600、800、1000、1200 步保存检查点。
 
 重复构建时默认拒绝覆盖已有目录；确认后使用 `--force`（脚本中 `FORCE_REBUILD=1`）。
 
@@ -180,7 +180,7 @@ uv run ddsp-trainer train "$DDSP_CONFIG" --backend colab --max-steps 40000
 
 Colab 会话先检查余额、项目累计 CU 与孤儿会话，按 `colab.cu_budget` 收敛单次预算，并把训练 wall time 动态截断为 `min(计划时长, 余额允许上限)`；远端训练摘要必须声明 `base_model_verified: true` 且 `base_state_dict_sha256` 与本地底模清单一致，否则本地拒绝登记产物。远端使用自定义训练循环（官方 `Unit2Wav` / `Muon_AdamW`）：
 
-- 从底模载入，先保存 `model_0.pt` 与 `step_0` 推理基线；
+- 从校验过的底模载入权重，达到训练里程碑后保存检查点；
 - `resume_latest.pt` 保存 model、完整链式优化器、StepLR、GradScaler、精确 epoch/batch 游标与 Python/NumPy/Torch CPU+CUDA RNG；只含张量与基础类型，兼容 `weights_only=True`；
 - 每次 LR 调度只在优化器实际更新时前进（AMP 非有限梯度跳过时调度器不前进）；
 - 到达 `max_steps` 或墙钟预算（含 checkout/底模/特征 bootstrap，并预留导出 headroom）时优雅停止并保存最终 resume；
@@ -230,7 +230,7 @@ uv run ddsp-trainer infer "$DDSP_CONFIG"
 uv run ddsp-trainer evaluate "$DDSP_CONFIG"
 ```
 
-`infer` 会从 `state.json` 收集**所有已校验训练轮次**中的全部 `model_*.pt`（含最早的 `step_0` 基线，同一 step 取最高版本），在受管 GPU 上以**同一 seed 与每曲固定种子**逐检查点转换固定测试集，输出 `step_<global_step>/*.wav`；任一检查点缺少某首测试曲都会失败。非 ASCII 曲名由远端安全 zip 打包、本地 Zip-Slip 安全解压，兼容 Colab 的 ASCII 路径限制。
+`infer` 从 `state.json` 收集**所有已校验训练轮次**中步数大于 0 的 `model_*.pt`，同一步数取最高版本。受管 GPU 使用**同一 seed 与每曲固定种子**逐检查点转换固定测试集，输出 `step_<global_step>/*.wav`。任一检查点缺少某首测试曲都会失败。非 ASCII 曲名由远端安全 zip 打包、本地 Zip-Slip 安全解压，兼容 Colab 的 ASCII 路径限制。
 
 `evaluate` 使用本地（CPU 即可）四维评估：
 
@@ -239,7 +239,7 @@ uv run ddsp-trainer evaluate "$DDSP_CONFIG"
 - 高音稳定性：严格限制在参考 F0 ≥ `high_note_hz` 的帧；无足够高音帧时显式 N/A；ΔF0 误差标准差避免惩罚正常颤音；
 - 自然度：HNR、频谱收敛/通量差、削波率、LUFS、真峰值、静音泄漏。
 
-报告目录默认 `runs/<project>/evaluation/<推理批次>/`，包含 `metrics.json`、`metrics.csv`、`checkpoint_comparison.md`、`comparison.html`、`human_eval_rubric.csv` 和响度匹配预览 WAV。盲听时可点 `Cross out` 划掉候选并移到当前曲目组底，点 `Restore` 恢复原盲听顺序。详细方法见 [EVALUATION.md](EVALUATION.md)。
+报告目录默认 `runs/<project>/evaluation/<推理批次>/`，包含 `metrics.json`、`metrics.csv`、`checkpoint_comparison.md`、`comparison.html`、`human_eval_rubric.csv` 和响度匹配预览 WAV。盲听页每组提供源干声，以及从留出验证集选取的目标音色语音，优先匹配歌曲语种。点 `Cross out` 可划掉候选并移到当前曲目组底，点 `Restore` 恢复原盲听顺序。详细方法见 [EVALUATION.md](EVALUATION.md)。
 
 ---
 

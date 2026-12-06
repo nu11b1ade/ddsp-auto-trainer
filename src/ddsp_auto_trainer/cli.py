@@ -3339,7 +3339,7 @@ def train(
         typer.Option("--backend", help="colab|kaggle (default: config.backend)."),
     ] = None,
 ) -> None:
-    """Launch a fresh training run (step_0 baseline + milestones + resume_latest)."""
+    """Train from the base model and save milestones and resume_latest."""
     context = _load_context(config)
     state = _load_state(context)
     selected = _resolve_backend(context, backend)
@@ -3399,7 +3399,7 @@ def resume(
 
 
 def _verified_milestones(context: Context, state: RunState) -> dict[int, Path]:
-    """Every verified milestone across all train rounds, including the step_0 baseline."""
+    """Collect trained milestones across all verified rounds."""
     records = state.data.get("milestones")
     if not isinstance(records, list) or not records:
         raise typer.BadParameter(
@@ -3417,6 +3417,8 @@ def _verified_milestones(context: Context, state: RunState) -> dict[int, Path]:
             if not stem.startswith("model_") or not stem[6:].isdigit():
                 raise typer.BadParameter(f"cannot determine milestone step from {relative!r}")
             step = int(stem[6:])
+        if step == 0:
+            continue
         artifact = context.artifacts_root / "train" / f"v{version}"
         recorded_dir = record.get("output_dir")
         if isinstance(recorded_dir, str) and recorded_dir:
@@ -3433,8 +3435,8 @@ def _verified_milestones(context: Context, state: RunState) -> dict[int, Path]:
         previous = selected.get(step)
         if previous is None or version > previous[0]:
             selected[step] = (version, checkpoint)
-    if 0 not in selected:
-        raise typer.BadParameter("the verified milestone set has no step_0 base-model baseline")
+    if not selected:
+        raise typer.BadParameter("no verified trained milestone checkpoints are recorded")
     return {step: selected[step][1] for step in sorted(selected)}
 
 
@@ -3446,17 +3448,16 @@ def _select_infer_checkpoints(
         checkpoints = list(milestones.values())
         steps = sorted(milestones)
     else:
-        checkpoints = sorted(
-            train_dir.glob("model_*.pt"),
-            key=lambda path: int(path.stem.split("_", 1)[1]) if path.stem.split("_", 1)[1].isdigit() else 0,
-        )
-        steps = [
-            int(path.stem.split("_", 1)[1]) for path in checkpoints if path.stem.split("_", 1)[1].isdigit()
-        ]
-        if not checkpoints:
-            raise typer.BadParameter(f"no model_*.pt checkpoints found in {train_dir}")
-        if 0 not in steps:
-            raise typer.BadParameter("the supplied --train-dir has no step_0 base-model baseline")
+        trained = []
+        for path in train_dir.glob("model_*.pt"):
+            match = re.fullmatch(r"model_([0-9]+)\.pt", path.name)
+            if match and int(match[1]) > 0 and path.is_file():
+                trained.append((int(match[1]), path))
+        if not trained:
+            raise typer.BadParameter(f"no trained model_<step>.pt checkpoints found in {train_dir}")
+        trained.sort(key=lambda entry: entry[0])
+        steps = [step for step, _ in trained]
+        checkpoints = [path for _, path in trained]
     if len({path.name for path in checkpoints}) != len(checkpoints):
         raise typer.BadParameter("checkpoint file names collide when staged flat")
     return checkpoints, steps
@@ -3623,19 +3624,24 @@ def _latest_artifact(context: Context, role: str) -> Path:
     return max(versions, key=lambda entry: (entry[0], entry[1]))[2]
 
 
-def _evaluation_songs(context: Context) -> tuple[dict[str, Path], list[Path]]:
+def _evaluation_songs(context: Context) -> tuple[dict[str, Path], list[Path], dict[str, Path]]:
     manifest_path = context.paths.dataset_dir / remote_common.DATASET_MANIFEST_NAME
     if not manifest_path.is_file():
         raise typer.BadParameter(f"dataset manifest is missing: {manifest_path}")
     manifest = load_json_strict(manifest_path, max_bytes=8 << 20)
     dataset_dir = context.paths.dataset_dir
     songs: dict[str, Path] = {}
+    song_languages: dict[str, str] = {}
     for record in manifest.get("test_singing", []):
         path = ensure_within(dataset_dir, record["path"])
         if not path.is_file():
             raise typer.BadParameter(f"fixed test song is missing: {path}")
         songs[path.stem] = path
-    target_references = []
+        language, separator, _ = str(record.get("source", "")).partition("/")
+        if separator:
+            song_languages[path.stem] = language
+    target_references: list[Path] = []
+    references_by_language: dict[str, Path] = {}
     for record in manifest.get("files", []):
         if record.get("split") != "val":
             continue
@@ -3643,9 +3649,17 @@ def _evaluation_songs(context: Context) -> tuple[dict[str, Path], list[Path]]:
         if not path.is_file():
             raise typer.BadParameter(f"held-out target reference is missing: {path}")
         target_references.append(path)
+        language, separator, _ = str(record.get("source", "")).partition("/")
+        if separator:
+            references_by_language.setdefault(language, path)
     if not songs:
         raise typer.BadParameter("the dataset has no fixed singing test set")
-    return songs, target_references
+    target_references_by_song = {
+        song: references_by_language[language]
+        for song, language in song_languages.items()
+        if language in references_by_language
+    }
+    return songs, target_references, target_references_by_song
 
 
 @app.command("evaluate")
@@ -3671,7 +3685,7 @@ def evaluate(
     else:
         source = infer_dir
     checkpoints = evaluation_module.discover_checkpoint_audio(source)
-    songs, target_references = _evaluation_songs(context)
+    songs, target_references, target_references_by_song = _evaluation_songs(context)
     destination = (
         output if output is not None else ensure_within(context.work_dir / "evaluation", Path(source.name))
     )
@@ -3680,6 +3694,7 @@ def evaluate(
         checkpoints=checkpoints,
         reference_songs=songs,
         target_reference_paths=target_references,
+        target_references_by_song=target_references_by_song,
         output_dir=destination,
         evaluation=context.config.evaluation.model_dump(mode="json"),
         sample_rate=context.config.audio.sampling_rate,
@@ -3692,5 +3707,3 @@ def evaluate(
             f"  rank {entry['rank']}: {entry['checkpoint']} (step {entry['step']}) "
             f"overall={entry['overall_score']:.4f}"
         )
-    if not any(entry["step"] == 0 for entry in report["ranking"]):
-        typer.echo("warning: step_0 baseline was not among the evaluated checkpoints", err=True)

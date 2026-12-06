@@ -11,8 +11,8 @@ uv run ddsp-trainer evaluate "$DDSP_CONFIG" [--infer-dir PATH] [--output PATH]
 ## 1. 评估对象与前置条件
 
 - **测试集**：`paths.test_singing_dir` 中的固定干声，经 `prepare-data` 只做 44.1 kHz/单声道规范化，**不切片**，保证与源干声逐帧对齐。Stella 使用中、日、英三语曲目。
-- **检查点**：`step_<global_step>/` 推理输出，通常包含 `step_0`（底模基线）与各训练里程碑。缺失 `step_0` **不会中止评估**：会输出显式警告并对现有 `step_<n>` 检查点正常排名（没有底模基线行，也不会按 0 分补位）。
-- **推理参数**：`infer`（Colab 主力 / Kaggle 备用）收集所有训练轮次中已校验的里程碑（含 `step_0`），对每个检查点使用同一 seed 与每曲固定种子，分段与交叉淡化参数一致；合成与评估使用同一个 `evaluation.key_shift`。
+- **检查点**为步数大于 0 的 `step_<global_step>/` 推理输出。
+- **推理参数**由 `infer`（Colab 主力 / Kaggle 备用）为所有已校验的训练里程碑统一设置。各检查点使用同一 seed 与每曲固定种子，分段与交叉淡化参数一致。合成与评估使用同一个 `evaluation.key_shift`。
 - **产物来源**：只有经 `run_manifest.json` 全量 SHA-256 校验的输出才进入 `state.json`；Colab 产物来自 `artifacts/<role>/colab_v<N>/`，Kaggle 备用产物来自 `artifacts/<role>/v<N>/`，两类都可在同一续训链上跨轮次比较。
 - **留出目标参考集**：数据划分中的 **val 切片**（训练未使用）作为目标音色参考；不参与模型训练。
 
@@ -99,8 +99,8 @@ uv run ddsp-trainer evaluate "$DDSP_CONFIG" [--infer-dir PATH] [--output PATH]
 | --- | --- |
 | `metrics.json` | 元数据、权重、每检查点每曲目原始指标、聚合指标、维度分、综合分、排名、N/A 说明 |
 | `metrics.csv` | 长表：`checkpoint,step,song,metric,value,unit`，含 `__aggregate__` 行 |
-| `checkpoint_comparison.md` | 排名表（含 `step_0` 行与相对基线差值）、聚合指标表、高音可用性与备注 |
-| `comparison.html` | 完全离线；每曲包含源参考与各检查点 **-18 LUFS 响度匹配**预览；盲听模式下音频文件名匿名（`A.wav`/`B.wav`…）、目标分表隐藏，点击 `Reveal checkpoints` 后才显示检查点名与客观分数；每个预览显示实际达成 LUFS 与真峰值 |
+| `checkpoint_comparison.md` | 排名表、聚合指标表、高音可用性与备注 |
+| `comparison.html` | 每曲提供源干声、一个目标音色语音和匿名候选预览，默认匹配到 **-18 LUFS**。预览显示实际响度和真峰值。点击 `Reveal checkpoints` 显示检查点名及客观分数。页面可离线使用。 |
 | `human_eval_rubric.csv` | 匿名盲标签（`song:A`）、曲目、维度（音色/音准/高音/自然度/总体）1–5 分与备注空表；不包含检查点名 |
 | `blind_key.json` | 盲标签到检查点的映射，供全部听完后再揭示 |
 | `preview/` | 供 HTML 播放的响度匹配 PCM_16 wav，以及 `preview/blind/<song>/<label>.wav` 匿名盲听文件 |
@@ -110,7 +110,7 @@ uv run ddsp-trainer evaluate "$DDSP_CONFIG" [--infer-dir PATH] [--output PATH]
 ## 5. 人工盲听流程
 
 1. 打开 `comparison.html`，先不要点击 `Reveal checkpoints`；
-2. 每首曲目按 A/B/C… 顺序完整听一遍。点 `Cross out` 可划掉不满意的候选并将它移到该曲组底，点 `Restore` 恢复原盲听顺序；
+2. 试听 `Target voice (speech)` 对照音色，再按 A/B/C… 顺序听候选。目标音色语音优先取同语种的留出验证切片，其次取验证集中的第一条。点 `Cross out` 可划掉候选并移到曲目组底，点 `Restore` 恢复原盲听顺序。
 3. 按 `human_eval_rubric.csv` 的维度打分（1=明显不可用，3=可用，5=接近目标歌手）：
    - **音色相似度**：是否像目标音色，而非训练集原唱；
    - **音准**：旋律、半音、滑音是否准确；
@@ -119,13 +119,12 @@ uv run ddsp-trainer evaluate "$DDSP_CONFIG" [--infer-dir PATH] [--output PATH]
    - **总体**：是否愿意在成品中使用。
 4. 全部听完后再揭示检查点名称；
 5. 至少两名听评者独立打分；分歧大的曲目回听并记录原因；
-6. 最终选择需同时满足：客观综合分不显著劣于 `step_0`、主观盲听不差于底模、没有明显过拟合/音色漂移。
+6. 综合各语种的盲听结果与四维评分选型，留意音色漂移及高音质量下降。
 
 ---
 
 ## 6. 防过拟合与选型建议
 
-- 始终包含 `step_0`，观察里程碑相对底模的音色与高音变化；
 - 不以单一 loss 或单一指标选优；音色提升不应以音准/高音稳定性显著下降为代价；
 - 早中期检查点通常更接近底模歌唱先验，晚期检查点可能更贴音色但过拟合；
 - 固定测试集仅用于比较，不要据此反复调超参到「测试集最优」；需要终选时另留独立歌曲集；

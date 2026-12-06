@@ -744,8 +744,8 @@ def test_stella_config_uses_trilingual_validation_and_early_milestones(repo_root
     stella = cfg.load_project_config(repo_root / "configs" / "projects" / "stella.yaml")
     assert stella.split.val_count == {"zh": 5, "ja": 4, "en": 5}
     assert stella.train.interval_val == 200
-    assert stella.train.milestones == (200, 400, 600, 800, 1000)
-    assert stella.train.max_steps == 1000
+    assert stella.train.milestones == (200, 400, 600, 800, 1000, 1200)
+    assert stella.train.max_steps == 1200
 
 
 def test_fingerprint_matches_the_pre_colab_state_and_ignores_scheduling(

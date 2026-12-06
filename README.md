@@ -39,7 +39,7 @@ bash scripts/01_prepare_pretrain.sh     # 下载/校验底模并做本地 stagin
 bash scripts/02_prepare_data.sh         # 清洗/切片/QC 并做本地 staging（Kaggle 备用时上传私有 Dataset）
 bash scripts/03_smoke_test.sh           # GPU 环境 + 底模兼容 + 前向 + 续训等价冒烟（自动申请/释放 VM）
 bash scripts/04_preprocess.sh           # GPU 特征提取，校验后落盘 features
-bash scripts/05_train.sh                # 首轮训练（step_0 + 里程碑 + resume_latest）
+bash scripts/05_train.sh                # 首轮训练（里程碑 + resume_latest）
 MAX_STEPS=40000 bash scripts/06_resume.sh
 bash scripts/07_infer.sh                # 固定测试集逐检查点推理
 bash scripts/08_evaluate.sh             # 四维评估与对比报告

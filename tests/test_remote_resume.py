@@ -582,7 +582,7 @@ def test_real_muon_random_crop_resume_is_batch_exact(tmp_path: Path) -> None:
     assert torch.equal(full_rng["torch_cpu"], resumed_rng["torch_cpu"])
 
 
-def test_step_zero_is_saved_then_an_expired_absolute_deadline_fails_closed(
+def test_expired_absolute_deadline_fails_before_writing_a_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, manifest = _stochastic_feature_tree(tmp_path)
@@ -610,14 +610,11 @@ def test_step_zero_is_saved_then_an_expired_absolute_deadline_fails_closed(
             on_milestone=lambda step, _path: hooks.append(step),
             wall_deadline=clock[0] - 1.0,
         )
-    # The long relative cfg budget is ignored; the step-0 baseline is always written,
-    # but its synthesis hook is deferred and the loop fails closed before zero updates.
-    assert (output / "model_0.pt").is_file()
-    assert (output / train_runner.RESUME_FILENAME).is_file()
+    assert not list(output.glob("*.pt"))
     assert hooks == []
 
 
-def test_tight_step_zero_defers_inference_but_still_guarantees_optimizer_time(
+def test_fresh_training_starts_with_the_first_trained_milestone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, manifest = _stochastic_feature_tree(tmp_path)
@@ -632,6 +629,7 @@ def test_tight_step_zero_defers_inference_but_still_guarantees_optimizer_time(
     )
     dataset = TracingFeatureClipDataset(manifest, root, crop_len=8, n_spk=1, use_aug=True)
     hooks: list[int] = []
+    output = tmp_path / "trained"
     summary = train_runner.train_loop(
         model,
         optimizer,
@@ -639,10 +637,8 @@ def test_tight_step_zero_defers_inference_but_still_guarantees_optimizer_time(
         scaler,
         dataset,
         cfg=cfg,
-        output_dir=tmp_path / "tight-step-zero",
+        output_dir=output,
         on_milestone=lambda step, _path: hooks.append(step),
-        # 61 s remains: enough for the 60 s optimizer floor, too tight for the +60 s
-        # inline-synthesis allowance at step 0.
         wall_deadline=clock[0] + 61.0,
         min_optimizer_seconds=60.0,
     )
@@ -651,7 +647,8 @@ def test_tight_step_zero_defers_inference_but_still_guarantees_optimizer_time(
     assert summary["global_step"] == 2
     assert summary["completed_steps"] == 1
     assert summary["updates_in_run"] == 1
-    assert summary["milestone_inference"][0] == "deferred_tight_budget"
+    assert summary["milestones"] == [2]
+    assert sorted(path.name for path in output.glob("*.pt")) == ["model_2.pt", train_runner.RESUME_FILENAME]
     assert hooks == [2]
 
 
@@ -773,7 +770,7 @@ def test_milestone_hook_is_isolated_and_resume_is_published_before_it(tmp_path: 
         raise AssertionError("deliberately failing milestone inference must not lose training")
 
     hooked_model, hooked_summary = run("hooked", hook)
-    assert [step for step, _, _ in calls] == [0, 1, 2]
+    assert [step for step, _, _ in calls] == [1, 2]
     assert all(checkpoint and resume for _, checkpoint, resume in calls), "resume must be first"
     assert all(
         result.startswith("AssertionError") for result in hooked_summary["milestone_inference"].values()

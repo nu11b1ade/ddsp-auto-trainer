@@ -5,13 +5,14 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import soundfile as sf
 from pydantic import ValidationError
 
-from ddsp_auto_trainer import evaluation
+from ddsp_auto_trainer import cli, evaluation
 from ddsp_auto_trainer.config import DEFAULT_DIMENSION_WEIGHTS, DEFAULT_METRIC_WEIGHTS, EvaluationSection
 
 
@@ -151,11 +152,40 @@ def test_naturalness_clipping_and_silence_leakage() -> None:
 
 
 def test_discover_checkpoint_audio(tmp_path: Path) -> None:
-    for step in (100, 0):
+    for step in (1200, 200, 0):
         (tmp_path / f"step_{step}").mkdir()
     (tmp_path / "not-a-checkpoint").mkdir()
     found = evaluation.discover_checkpoint_audio(tmp_path)
-    assert [item.step for item in found] == [0, 100]
+    assert [item.step for item in found] == [200, 1200]
+
+
+def test_evaluation_songs_matches_target_speech_from_validation_language(tmp_path: Path) -> None:
+    val = {"ja": "val/ja_reference.wav", "zh": "val/zh_reference.wav", "en": "val/en_reference.wav"}
+    songs = {
+        "ja": "test_singing/ja_song.wav",
+        "zh": "test_singing/zh_song.wav",
+        "en": "test_singing/en_song.wav",
+    }
+    for relative in (*val.values(), *songs.values()):
+        path = tmp_path / relative
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    manifest = {
+        "test_singing": [{"path": path, "source": f"{lang}/song.wav"} for lang, path in songs.items()],
+        "files": [
+            {"path": "train/ignore.wav", "source": "en/train.wav", "split": "train"},
+            *(
+                {"path": path, "source": f"{lang}/reference.wav", "split": "val"}
+                for lang, path in val.items()
+            ),
+        ],
+    }
+    (tmp_path / "dataset_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    context = SimpleNamespace(paths=SimpleNamespace(dataset_dir=tmp_path))
+    sources, target_paths, by_song = cli._evaluation_songs(context)
+    assert sources == {f"{lang}_song": tmp_path / path for lang, path in songs.items()}
+    assert set(target_paths) == {tmp_path / path for path in val.values()}
+    assert by_song == {f"{lang}_song": tmp_path / path for lang, path in val.items()}
 
 
 def test_evaluation_end_to_end_reports(tmp_path: Path) -> None:
@@ -171,12 +201,12 @@ def test_evaluation_end_to_end_reports(tmp_path: Path) -> None:
         _write(target_dir / f"target_{index}.wav", _audio(392.0 + index * 10, seconds=2.0), sr)
         for index in range(2)
     ]
-    checkpoints = []
-    for step in (0, 100):
+    checkpoints = [evaluation.CheckpointAudio("step_0", 0, tmp_path / "legacy")]
+    for step in (200, 1200):
         directory = tmp_path / f"step_{step}"
         for name, audio in songs.items():
             prediction = audio.copy()
-            if step == 100:
+            if step == 1200:
                 prediction = prediction + 0.03 * np.random.default_rng(step).standard_normal(audio.size)
             _write(directory / f"{name}.wav", prediction, sr)
         checkpoints.append(evaluation.CheckpointAudio(f"step_{step}", step, directory))
@@ -194,12 +224,14 @@ def test_evaluation_end_to_end_reports(tmp_path: Path) -> None:
         f0_min=65.0,
         f0_max=1100.0,
         embedder=FakeEmbedder(),
+        target_references_by_song={"song_high": target_paths[1]},
     )
     assert report["loss_used_for_ranking"] is False
     assert len(report["ranking"]) == 2
-    assert {entry["step"] for entry in report["ranking"]} == {0, 100}
-    assert report["checkpoints"]["step_0"]["scores"]["overall"]["score"] is not None
-    assert report["checkpoints"]["step_100"]["scores"]["overall"]["score"] is not None
+    assert {entry["step"] for entry in report["ranking"]} == {200, 1200}
+    assert "step_0" not in report["checkpoints"]
+    assert report["checkpoints"]["step_1200"]["scores"]["overall"]["score"] is not None
+    assert report["target_references"] == 2
 
     for name in (
         "metrics.json",
@@ -210,7 +242,7 @@ def test_evaluation_end_to_end_reports(tmp_path: Path) -> None:
     ):
         assert (output / name).is_file()
     markdown = (output / "checkpoint_comparison.md").read_text(encoding="utf-8")
-    assert "step_0" in markdown
+    assert "step_0" not in markdown
     assert "Training loss is **not** used" in markdown
     page = (output / "comparison.html").read_text(encoding="utf-8")
     assert "Reveal checkpoints" in page
@@ -220,7 +252,16 @@ def test_evaluation_end_to_end_reports(tmp_path: Path) -> None:
     assert 'class="scores"' in page
     assert page.count('class="candidates"') == len(songs)
     assert page.count('class="take reference"') == len(songs)
-    assert page.count('class="take candidate"') == len(songs) * len(checkpoints)
+    assert page.count('class="take target"') == len(songs)
+    assert page.count('class="take candidate"') == len(songs) * 2
+    assert "step_0" not in page
+    assert 'aria-label="Target voice (speech)" src="preview/target/1.wav"' in page
+    assert 'aria-label="Target voice (speech)" src="preview/target/2.wav"' in page
+    for index, target in enumerate(reversed(target_paths), start=1):
+        speech, rate = sf.read(output / "preview" / "target" / f"{index}.wav")
+        original, _ = sf.read(target)
+        assert rate == sr
+        assert np.corrcoef(speech, original)[0, 1] > 0.999
     assert page.count('aria-label="Cross out take A"') == len(songs)
     assert page.count('aria-label="Cross out take B"') == len(songs)
     assert ".take.crossed-out .tag { text-decoration: line-through; }" in page
@@ -235,11 +276,10 @@ def test_evaluation_end_to_end_reports(tmp_path: Path) -> None:
     assert len(blind_previews) == 2
     assert all("step_" not in path.name for path in blind_previews)
     assert (output / "blind_key.json").is_file()
-    assert "step_100" not in json.dumps([[path.name for path in blind_previews]])
 
     with (output / "human_eval_rubric.csv").open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
-    assert len(rows) == len(songs) * len(checkpoints) * 5
+    assert len(rows) == len(songs) * 2 * 5
     assert "checkpoint" not in rows[0]
     assert all("step_" not in row["blind_take"] for row in rows)
     assert {row["dimension"] for row in rows} == {
@@ -254,7 +294,7 @@ def test_evaluation_end_to_end_reports(tmp_path: Path) -> None:
     assert metrics_json["schema_version"] == 1
 
 
-def test_missing_step_0_is_reported(tmp_path: Path) -> None:
+def test_evaluation_without_target_references(tmp_path: Path) -> None:
     sr = 44100
     reference = _write(tmp_path / "ref" / "song.wav", _audio(440.0, seconds=2.0), sr)
     directory = tmp_path / "step_100"
@@ -271,7 +311,8 @@ def test_missing_step_0_is_reported(tmp_path: Path) -> None:
         f0_max=1100.0,
         embedder=FakeEmbedder(),
     )
-    assert any("step_0" in note for note in report["notes"])
+    assert all("step_0" not in note for note in report["notes"])
+    assert 'class="take target"' not in (tmp_path / "report" / "comparison.html").read_text(encoding="utf-8")
     assert report["checkpoints"]["step_100"]["scores"]["timbre"]["score"] is None
 
 

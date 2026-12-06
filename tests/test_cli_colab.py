@@ -428,7 +428,6 @@ class FakeStageClient:
             )
         elif mode == "train":
             step = int(spec["train"]["max_steps"])
-            (output / "model_0.pt").write_bytes(b"step-zero")
             (output / f"model_{step}.pt").write_bytes(f"step-{step}".encode())
             (output / "resume_latest.pt").write_bytes(f"resume-{step}".encode())
             expected = spec["pretrain_pins"]["base_state_dict_sha256"]
@@ -449,8 +448,11 @@ class FakeStageClient:
                 encoding="utf-8",
             )
         elif mode == "infer":
-            (output / "step_0").mkdir()
-            (output / "step_0" / "song.wav").write_bytes(b"audio")
+            for checkpoint in spec["infer"]["checkpoints"]:
+                step = Path(checkpoint).stem.removeprefix("model_")
+                directory = output / f"step_{step}"
+                directory.mkdir()
+                (directory / "song.wav").write_bytes(b"audio")
             (output / "inference_summary.json").write_text("{}", encoding="utf-8")
         else:  # pragma: no cover - the CLI only emits these modes
             raise AssertionError(f"unexpected mode {mode}")
@@ -739,6 +741,7 @@ def test_colab_end_to_end_mocked_pipeline(
     ]
 
     cli.infer(context.config_path, backend="colab")
+    assert fake.exec_specs[-1]["infer"]["checkpoints"] == ["model_15.pt", "model_30.pt"]
     third = _state(context)
     assert third.data["outputs"]["infer"]["source_backend"] == "colab"
     assert third.data["outputs"]["infer"]["kind"] == "infer"

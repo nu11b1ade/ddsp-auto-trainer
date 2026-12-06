@@ -206,10 +206,10 @@ ddsp-auto-trainer/
   - **特征缓存**：`preprocess` Kernel 输出 `features.tar` + `preprocess_manifest.json`（绑定输入数据哈希、有效配置哈希、预训练资产哈希、DDSP-SVC commit、Runner 摘要与环境快照），后续训练与续训 Kernel 通过 `kernel_sources` 挂载复用并核对清单哈希。
   - **精确状态保存与容错**：`train_runner.py` 仅使用张量与基础类型保存 `resume_latest.pt`（含 `global_step`、`model`、完整 Muon+AdamW 优化器、`scheduler`、`scaler`、精确 epoch/batch 采样游标与 Python/NumPy/Torch CPU+CUDA RNG，兼容 `weights_only=True`）；DataLoader 使用独立 generator，避免 mid-epoch 建迭代器推进全局 RNG；墙钟预算从 Runner 导入即开始计时（覆盖 bootstrap）且在取下一 batch 前检查；仅在校验续训点成功导出且哈希完整后才推进本地 `state.json` 链式指针；历史 `pull` 不会覆盖较新的活跃指针（除非显式 `--advance-resume`），下载先写独占临时目录并整体校验后原子发布。训练评估独立可重试，防止评估失败吞掉已训练检查点。
   - **输出预算**：按 `run_manifest.json` 前所有输出文件的总字节数（检查点 + 里程碑评估音频）执行 Kaggle 输出上限，默认 20 GiB，超限直接失败。
-  - **里程碑瘦身与全轮次基线**：里程碑检查点 `checkpoints/model_<step>.pt` 仅保存 `global_step` 与 `model`（~220 MB），`step_0` 在每个新训练进程开始时必写；推理收集所有历史训练轮次的已校验里程碑（同 step 取最高版本），因此续训不会丢失早期基线。每个检查点使用同一 per-song 种子。
+  - **里程碑检查点**仅含模型权重和步数等元数据（约 220 MB）。推理收集所有训练轮次中已校验且步数大于 0 的里程碑，同一步数取最高版本。各检查点使用相同的每曲推理种子。
 
 ### 4.4 固定歌声测试集四维评估体系 (`evaluation.py`)
-针对固定歌声测试集 `test_singing/` 中每首测试干声、每个候选检查点（**必须包含 `step_0` 底模基线**与各训练里程碑，使用固定推理参数与按曲目固定的随机种子）：
+固定歌声测试集 `test_singing/` 中的每首干声都使用相同参数和每曲固定种子，供各训练里程碑推理和评估。
 1. **音色相似度（Timbre Similarity）**：
    - 使用固定版本的预训练说话人声纹模型（`microsoft/wavlm-base-plus-sv` via `transformers` `WavLMForXVector`，L2 归一化余弦相似度），优先对比转换后歌声与**留出目标参考集**（held-out target reference）。鉴于 WavLM 主要在说话语音上训练，客观分值作为辅助指标，最终以响度匹配（-18 LUFS）盲听为主裁。
 2. **音准（Pitch Accuracy）**：
@@ -221,7 +221,7 @@ ddsp-auto-trainer/
    - 全曲 `hnr_db`、频谱收敛、`spectral_flux_diff`、削波率（归一化前/后分别记录）、达成 LUFS 与真峰值、静音段底噪泄漏；所有评分权重与可选 MOS 开关均在配置中显式锁定，避免可选依赖悄悄改变排名。
 5. **非单一 Loss 决策机制**：
    - 预测短于参考时补齐缺失尾部并按断声/错误计分（绝不截断参考来虚高分数）；所有检查点必须覆盖完全相同的歌曲集合，缺歌即失败而不是按检查点重新归一化。
-   - 汇总生成 `metrics.json`、`metrics.csv`、`checkpoint_comparison.md`、支持响度匹配与盲听切换的本地离线 `comparison.html` 以及 `human_eval_rubric.csv`，并支持独立终选留出歌曲集防止在固定验证曲目上过拟合选型。盲听模式使用匿名音频文件名与匿名 rubric 标签，客观分数表在点击揭示前隐藏，并报告每个预览实际达成的 LUFS 与真峰值。
+   - 汇总生成 `metrics.json`、`metrics.csv`、`checkpoint_comparison.md`、支持响度匹配与盲听切换的本地离线 `comparison.html` 以及 `human_eval_rubric.csv`，并支持独立终选留出歌曲集防止在固定验证曲目上过拟合选型。每曲播放源干声、留出的目标音色语音和匿名候选，客观分数表在点击揭示前隐藏，并报告每个预览实际达成的 LUFS 与真峰值。
 
 ---
 
